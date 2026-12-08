@@ -326,6 +326,65 @@
     },
     {
       "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "WF3ReportSync001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $('기준일 계산').first().json.run_date }}",
+            "window_days": "={{ $('기준일 계산').first().json.window_days }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "window_days",
+              "displayName": "window_days",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "728a19db-4631-5756-9ac9-9e1c904352c3",
+      "name": "리포트 갱신",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1540,
+        0
+      ],
+      "notes": "WF3: CSV (+ Google Sheets)",
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
         "operation": "executeQuery",
         "query": "SELECT DISTINCT ON (source) source, status, dq_status, run_id, rows_fetched, rows_loaded,\n       rows_quarantined, error_message\n  FROM ops.pipeline_runs\n WHERE workflow = 'wf1_ingest' AND run_date = $1::date\n ORDER BY source, run_id DESC;",
         "options": {
@@ -337,7 +396,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.9,
       "position": [
-        1540,
+        1760,
         0
       ],
       "credentials": {
@@ -363,7 +422,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.9,
       "position": [
-        1760,
+        1980,
         0
       ],
       "credentials": {
@@ -387,7 +446,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1980,
+        2200,
         0
       ]
     },
@@ -413,7 +472,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        2200,
+        2420,
         0
       ],
       "notes": "성과 알림과 같은 Webhook",
@@ -494,7 +553,7 @@
       "main": [
         [
           {
-            "node": "실행 결과",
+            "node": "리포트 갱신",
             "type": "main",
             "index": 0
           }
@@ -539,6 +598,17 @@
         [
           {
             "node": "Slack 품질 경고",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "리포트 갱신": {
+      "main": [
+        [
+          {
+            "node": "실행 결과",
             "type": "main",
             "index": 0
           }

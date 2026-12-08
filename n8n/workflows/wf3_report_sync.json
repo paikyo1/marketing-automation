@@ -1,0 +1,590 @@
+{
+  "id": "WF3ReportSync001",
+  "name": "WF3 리포트 갱신 (CSV·Google Sheets)",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "수동 실행",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "8597c8ab-3c3d-5a36-8bcd-36744a875766"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "p1",
+              "name": "run_date_override",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "p2",
+              "name": "window_days",
+              "value": 7,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "name": "실행 파라미터",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "리포트 기준일 (비우면 어제), 다시 쓸 기간(일)",
+      "notesInFlow": true,
+      "id": "aa509b06-20b9-52b3-abde-0802941ad17c"
+    },
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "run_date",
+              "type": "string"
+            },
+            {
+              "name": "window_days",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "name": "WF0에서 호출",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        220,
+        220
+      ],
+      "notes": "WF0이 이상 감지까지 마치면 호출",
+      "notesInFlow": true,
+      "id": "22cab7f5-f15c-5711-9dd7-3f689f334c0e"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "run_date",
+              "type": "string",
+              "value": "={{ $json.run_date || $json.run_date_override || $today.minus({ days: 1 }).toISODate() }}"
+            },
+            {
+              "id": "d2",
+              "name": "window_days",
+              "type": "number",
+              "value": "={{ $json.window_days || 7 }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "name": "기준일 계산",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "두 트리거 중 어느 쪽이든 같은 모양으로",
+      "notesInFlow": true,
+      "id": "64605c8f-415a-5028-892e-03c78519c6dc"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- 시트 4개 = item 4개. columns(열 순서)와 rows(행 배열)를 SQL이 만든다\nSELECT sheet, key_column, columns, row_count, rows\n  FROM mart.report_sheets($1::date, $2::int);",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_date, $json.window_days ] }}"
+        }
+      },
+      "name": "리포트 데이터",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "최근 N일 구간을 다시 만든다 (재수집과 같은 구간)",
+      "notesInFlow": true,
+      "id": "6fbf8c16-3c82-5b5b-97b8-d26c7aa0ed2f"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://analytics_api:8001/v1/reports/csv",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ sheet: $json.sheet, key_column: $json.key_column, columns: $json.columns, row_count: $json.row_count, rows: $json.rows }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "CSV 저장",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        -120
+      ],
+      "notes": "analytics_api → output/reports/*.csv (키 기준 덮어쓰기)",
+      "notesInFlow": true,
+      "id": "139ad205-d2bc-53be-8a6d-62cc9bb76e4a"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $env.GOOGLE_SHEETS_ENABLED === 'true' && !!$env.GOOGLE_SHEETS_SPREADSHEET_ID }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Sheets 사용?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        120
+      ],
+      "notes": "GOOGLE_SHEETS_ENABLED=true + 시트 ID가 있을 때만",
+      "notesInFlow": true,
+      "id": "7d57d3ce-eb17-52d3-bf55-d0c97e09e9eb"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 'Daily Summary' 시트의 행 배열을 펼친다: 행 1개 = item 1개 (Sheets 노드는 item마다 1행을 쓴다)\n// 행이 없으면 item 0개 → 다음 Sheets 노드는 실행되지 않는다\nconst sheet = $input.all().find((i) => i.json.sheet === 'Daily Summary');\nreturn (sheet?.json.rows ?? []).map((row) => ({ json: row }));"
+      },
+      "name": "Daily Summary 행",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        60
+      ],
+      "id": "85076db4-4533-5b5c-b525-d85ff2e38f55"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEETS_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Daily Summary"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "row_key"
+          ],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "insertInNewColumn"
+        }
+      },
+      "name": "Sheets Daily Summary",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        60
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "googleSheetsSA001",
+          "name": "Google Sheets (Service Account)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Append or Update: row_key가 같으면 덮어쓰기 (RAW: 값을 그대로 저장)",
+      "notesInFlow": true,
+      "id": "983aa82c-a252-59d4-8c10-a3a0e2be37e2"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 'Channel Performance' 시트의 행 배열을 펼친다: 행 1개 = item 1개 (Sheets 노드는 item마다 1행을 쓴다)\n// 행이 없으면 item 0개 → 다음 Sheets 노드는 실행되지 않는다\nconst sheet = $input.all().find((i) => i.json.sheet === 'Channel Performance');\nreturn (sheet?.json.rows ?? []).map((row) => ({ json: row }));"
+      },
+      "name": "Channel Performance 행",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        220
+      ],
+      "id": "1c41a9f0-adf4-5fac-8a84-251bec8a6c52"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEETS_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Channel Performance"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "row_key"
+          ],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "insertInNewColumn"
+        }
+      },
+      "name": "Sheets Channel Performance",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        220
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "googleSheetsSA001",
+          "name": "Google Sheets (Service Account)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Append or Update: row_key가 같으면 덮어쓰기 (RAW: 값을 그대로 저장)",
+      "notesInFlow": true,
+      "id": "82fb1263-71ad-5f77-a5e7-2428ded18c56"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 'Campaign Performance' 시트의 행 배열을 펼친다: 행 1개 = item 1개 (Sheets 노드는 item마다 1행을 쓴다)\n// 행이 없으면 item 0개 → 다음 Sheets 노드는 실행되지 않는다\nconst sheet = $input.all().find((i) => i.json.sheet === 'Campaign Performance');\nreturn (sheet?.json.rows ?? []).map((row) => ({ json: row }));"
+      },
+      "name": "Campaign Performance 행",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        380
+      ],
+      "id": "41e32de5-509e-51bb-ba88-301154a60bfb"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEETS_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Campaign Performance"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "row_key"
+          ],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "insertInNewColumn"
+        }
+      },
+      "name": "Sheets Campaign Performance",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        380
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "googleSheetsSA001",
+          "name": "Google Sheets (Service Account)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Append or Update: row_key가 같으면 덮어쓰기 (RAW: 값을 그대로 저장)",
+      "notesInFlow": true,
+      "id": "909b6632-228e-5206-847a-e8c117ba1d6a"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 'Anomaly Alerts' 시트의 행 배열을 펼친다: 행 1개 = item 1개 (Sheets 노드는 item마다 1행을 쓴다)\n// 행이 없으면 item 0개 → 다음 Sheets 노드는 실행되지 않는다\nconst sheet = $input.all().find((i) => i.json.sheet === 'Anomaly Alerts');\nreturn (sheet?.json.rows ?? []).map((row) => ({ json: row }));"
+      },
+      "name": "Anomaly Alerts 행",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        540
+      ],
+      "id": "ac289ac4-5a5c-5d4c-9d80-23fedcefcad9"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEETS_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Anomaly Alerts"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "row_key"
+          ],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "insertInNewColumn"
+        }
+      },
+      "name": "Sheets Anomaly Alerts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        540
+      ],
+      "credentials": {
+        "googleApi": {
+          "id": "googleSheetsSA001",
+          "name": "Google Sheets (Service Account)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Append or Update: row_key가 같으면 덮어쓰기 (RAW: 값을 그대로 저장)",
+      "notesInFlow": true,
+      "id": "f4fd3919-b27c-5c5f-820a-aebe66550557"
+    }
+  ],
+  "connections": {
+    "수동 실행": {
+      "main": [
+        [
+          {
+            "node": "실행 파라미터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 파라미터": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF0에서 호출": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "기준일 계산": {
+      "main": [
+        [
+          {
+            "node": "리포트 데이터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "리포트 데이터": {
+      "main": [
+        [
+          {
+            "node": "CSV 저장",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Sheets 사용?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets 사용?": {
+      "main": [
+        [
+          {
+            "node": "Daily Summary 행",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Channel Performance 행",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Campaign Performance 행",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anomaly Alerts 행",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Daily Summary 행": {
+      "main": [
+        [
+          {
+            "node": "Sheets Daily Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Channel Performance 행": {
+      "main": [
+        [
+          {
+            "node": "Sheets Channel Performance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Campaign Performance 행": {
+      "main": [
+        [
+          {
+            "node": "Sheets Campaign Performance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anomaly Alerts 행": {
+      "main": [
+        [
+          {
+            "node": "Sheets Anomaly Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul",
+    "errorWorkflow": "WF9ErrorAlert001"
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

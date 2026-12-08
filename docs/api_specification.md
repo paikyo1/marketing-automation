@@ -308,7 +308,7 @@ Content-Type: application/json
 - 다른 API와 달리 오류 형식이 JSON이 아니라 **평문 코드**다. 실제 Slack이 그렇게 응답하기 때문이다.
 - 메시지는 메모리에만 보관한다. `mock_api` 컨테이너가 재시작되면 사라진다.
 
-## 7. analytics_api (Phase 7, 내부 서비스)
+## 7. analytics_api (Phase 7~8, 내부 서비스)
 
 Mock API와 달리 **외부 세계가 아니라 이 프로젝트의 내부 서비스**다. 이상 감지 결과를 요약한다. 개념·설계: [llm_summary.md](llm_summary.md)
 
@@ -358,3 +358,24 @@ Key·로그인 정보는 돌려주지 않는다. `llm_key_configured`는 인증 
 `fallback_reason`: `disabled`, `no_api_key`, `codex_not_installed`, `codex_not_logged_in`, `auth_error`, `permission_denied`, `model_not_found`, `rate_limited`, `insufficient_quota`(OpenAI 크레딧 소진), `bad_request`, `api_error_<상태코드>`, `timeout`, `connection_error`, `refusal`, `max_tokens`, `incomplete_<이유>`, `status_<상태>`, `empty_output`, `invalid_output`, (codex) `usage_limit`(구독 한도 소진), `cli_error`, `cli_exit_<코드>`, `incomplete`
 
 `meta.provider`는 실제로 공급자를 호출한 경우에만 `openai`, `anthropic`, `codex` 중 하나다. `codex`는 구독 요금에 포함되므로 `cost_usd`가 항상 0이고, `request_id`에는 Codex 스레드 ID가 들어간다.
+
+### POST /v1/reports/csv (Phase 8)
+
+리포트 시트 1개의 행을 `output/reports/<시트>.csv`에 **키 기준 덮어쓰기**한다. 요청 본문 = `mart.report_sheets()` 결과 1행. 설계: [sheets_report.md](sheets_report.md)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `sheet` | `Daily Summary` / `Channel Performance` / `Campaign Performance` / `Anomaly Alerts` | 허용 목록. 파일 이름은 서버가 정한다 (`daily_summary.csv` …) |
+| `key_column` | string (기본 `row_key`) | `columns`에 있어야 한다 |
+| `columns` | string[] (1~26개, `^[a-z_][a-z0-9_]*$`) | 열 순서. 기존 파일에 없던 열은 오른쪽 끝에 추가 |
+| `row_count` | int (선택) | 주면 `rows` 수와 같아야 한다 |
+| `rows` | object[] (최대 5000) | 값은 문자열·숫자·불리언·null. `columns` 밖의 키, 빈 키, 중복 키는 422 |
+
+응답
+
+```json
+{"sheet": "Channel Performance", "file": "channel_performance.csv", "inserted": 0, "updated": 42, "total_rows": 42}
+```
+
+- 파일은 UTF-8 BOM, 키 순 정렬, 임시 파일 → 원자적 교체. 요청에 없는 키의 행은 보존한다.
+- `null`은 빈칸(값 없음)으로 쓴다. 0과 구분된다.

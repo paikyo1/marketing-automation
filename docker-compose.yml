@@ -75,6 +75,8 @@ services:
       # 호스트의 ~/.codex를 마운트하지 않는다: 컨테이너 전용 로그인을 따로 만들어 두 곳이 같은 토큰을 갱신하다 충돌하는 일을 피한다
       # 로그인: docker compose exec -it analytics_api codex login --device-auth   (docs/llm_summary.md)
       - codex_home:/home/appuser/.codex
+      # 리포트 CSV (Google Sheets를 쓰지 않을 때의 대체 경로). output/은 커밋하지 않는다 (.gitignore)
+      - ./output/reports:/srv/output/reports
     ports:
       # 호출하면 과금될 수 있는 서비스라 내 PC(127.0.0.1)에서만 열어 둔다
       - "127.0.0.1:8001:8001"
@@ -112,6 +114,9 @@ services:
       # 로컬 1인 학습 환경이라 허용한다 (운영 대안: docs/n8n_guide.md 'Slack Webhook' 절)
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
       SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:?.env에 SLACK_WEBHOOK_URL 필요}
+      # 리포트(WF3): CSV는 항상 쓰고, 아래가 true이고 시트 ID가 있으면 Google Sheets에도 쓴다 (동의·설정 후)
+      GOOGLE_SHEETS_ENABLED: ${GOOGLE_SHEETS_ENABLED:-false}
+      GOOGLE_SHEETS_SPREADSHEET_ID: ${GOOGLE_SHEETS_SPREADSHEET_ID:-}
     ports:
       - "127.0.0.1:5678:5678"
     volumes:

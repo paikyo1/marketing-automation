@@ -1,0 +1,2 @@
+﻿row_key,stat_date,source,campaign_id,campaign_name,metric,metric_label,direction,current_value,baseline_value,change_rate,threshold,status,rule_summary,ai_summary,summary_source,slack_sent_at,first_detected_at
+2026-11-10|google_ads|21000000002|spend,2026-11-10,google_ads,21000000002,일반키워드_검색,spend,광고비,up,737637,387787.71,0.9022,0.5,open,"일반키워드_검색 캠페인의 광고비가 직전 7일 일평균 대비 90% 증가했습니다 (387,788원 → 737,637원).","일반키워드_검색 캠페인의 광고비가 직전 7일 일평균 대비 90% 증가했습니다 (387,788원 → 737,637원).",template,2026-12-08 19:59:34,2026-12-08 19:59:33

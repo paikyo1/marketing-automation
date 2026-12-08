@@ -5,9 +5,9 @@
 """
 
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 # 전달을 허용하는 지표 키. context(관련 지표 전체)의 dict 키도 이 목록으로 제한한다
 MetricKey = Literal[
@@ -91,3 +91,55 @@ class SummaryMeta(BaseModel):
 class SummaryResponse(BaseModel):
     summary: AnomalySummary
     meta: SummaryMeta
+
+
+# ---------------------------------------------------------------------------
+# 리포트 CSV (Phase 8): Google Sheets를 쓰지 않을 때의 대체 경로
+
+# 시트 이름 → 파일 이름. 허용 목록이라 요청 값으로 임의 경로를 만들 수 없다 (경로 조작 방지)
+SHEET_FILES = {
+    "Daily Summary": "daily_summary.csv",
+    "Channel Performance": "channel_performance.csv",
+    "Campaign Performance": "campaign_performance.csv",
+    "Anomaly Alerts": "anomaly_alerts.csv",
+}
+SheetName = Literal["Daily Summary", "Channel Performance", "Campaign Performance", "Anomaly Alerts"]
+ColumnName = Annotated[str, StringConstraints(pattern=r"^[a-z_][a-z0-9_]*$", max_length=60)]
+CellValue = str | int | float | bool | None
+
+
+class ReportUpsertRequest(_Strict):
+    """mart.report_sheets() 결과 1행 (시트 1개) 그대로."""
+
+    sheet: SheetName
+    key_column: ColumnName = "row_key"
+    row_count: int | None = None                       # SQL이 함께 돌려주는 값. 검증에만 쓴다
+    # Google Sheets 노드가 A:Z(26열)까지만 읽으므로 CSV도 같은 한도를 둔다 (두 경로의 결과가 같아야 한다)
+    columns: list[ColumnName] = Field(min_length=1, max_length=26)
+    rows: list[dict[ColumnName, CellValue]] = Field(max_length=5000)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.key_column not in self.columns:
+            raise ValueError(f"key_column {self.key_column!r}이 columns에 없습니다")
+        allowed = set(self.columns)
+        for i, row in enumerate(self.rows):
+            extra = set(row) - allowed
+            if extra:
+                raise ValueError(f"rows[{i}]에 columns에 없는 열이 있습니다: {sorted(extra)}")
+            if row.get(self.key_column) in (None, ""):
+                raise ValueError(f"rows[{i}]의 {self.key_column}이 비어 있습니다")
+        keys = [str(r[self.key_column]) for r in self.rows]
+        if len(keys) != len(set(keys)):
+            raise ValueError("같은 키의 행이 두 번 왔습니다")
+        if self.row_count is not None and self.row_count != len(self.rows):
+            raise ValueError(f"row_count({self.row_count})와 rows 수({len(self.rows)})가 다릅니다")
+        return self
+
+
+class ReportUpsertResult(BaseModel):
+    sheet: str
+    file: str
+    inserted: int
+    updated: int
+    total_rows: int

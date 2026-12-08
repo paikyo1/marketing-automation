@@ -30,6 +30,9 @@ WORKFLOW_DIR = ROOT / "n8n" / "workflows"
 CRED_MOCK_API = {"id": "mockApiKey000001", "name": "Mock API Key"}
 CRED_PG_ETL = {"id": "pgMarketingEtl01", "name": "Postgres marketing (ETL)"}
 CRED_META = {"id": "mockMetaToken001", "name": "Mock Meta Token"}
+CRED_GOOGLE = {"id": "googleSheetsSA001", "name": "Google Sheets (Service Account)"}
+# Google 서비스 계정 키(JSON) 위치. secrets/는 .gitignore에 있다. 파일이 없으면 이 Credential은 만들지 않는다
+DEFAULT_GOOGLE_KEY_FILE = "secrets/google-service-account.json"
 
 # import 후 게시(publish)해야 동작하는 트리거
 #   executeWorkflowTrigger: 다른 워크플로우가 호출하는 하위 워크플로우 (게시된 버전만 호출됨)
@@ -52,6 +55,21 @@ def import_file(local: Path, container_path: str, command: str) -> str:
         return (result.stdout + result.stderr).strip().splitlines()[-1]
     finally:
         run("exec", "-T", "-u", "root", "n8n", "rm", "-f", container_path, check=False)
+
+
+def google_credential(env: dict) -> dict | None:
+    """서비스 계정 키 파일 → n8n 'Google Service Account API'(googleApi) Credential.
+
+    키 파일에는 private_key가 들어 있다. 필요한 두 값(client_email, private_key)만 꺼내 쓰고 출력하지 않는다.
+    """
+    path = ROOT / (env.get("GOOGLE_SERVICE_ACCOUNT_KEY_FILE") or DEFAULT_GOOGLE_KEY_FILE)
+    if not path.is_file():
+        return None
+    key = json.loads(path.read_text(encoding="utf-8"))
+    if key.get("type") != "service_account" or not key.get("client_email") or not key.get("private_key"):
+        raise SystemExit(f"{path.name}은 서비스 계정 키 JSON이 아닙니다 (type=service_account, client_email, private_key 필요)")
+    return {**CRED_GOOGLE, "type": "googleApi",
+            "data": {"region": "global", "email": key["client_email"], "privateKey": key["private_key"]}}
 
 
 def setup_credentials(env: dict) -> None:
@@ -80,6 +98,18 @@ def setup_credentials(env: dict) -> None:
             },
         },
     ]
+    google = google_credential(env)
+    if google:
+        print("Google 서비스 계정 Credential 포함:", google["data"]["email"])
+    else:
+        # n8n 3.x는 '존재하지 않는 Credential을 참조하는 노드'가 있으면 실행되지 않는 노드여도 게시를 거부한다.
+        # 그래서 키 파일이 없으면 같은 ID로 '빈' Credential을 만들어 둔다 (인증 정보 없음 → 쓰려 하면 인증 실패).
+        # WF3의 'Sheets 사용?'이 GOOGLE_SHEETS_ENABLED=false면 Sheets 노드를 실행하지 않는다.
+        # 키 파일을 넣고 이 스크립트를 다시 실행하면 같은 ID로 덮어쓴다.
+        google = {**CRED_GOOGLE, "name": CRED_GOOGLE["name"] + " - 미설정", "type": "googleApi",
+                  "data": {"region": "global", "email": "", "privateKey": ""}}
+        print("Google 서비스 계정 키 파일 없음 → 빈 Sheets Credential(미설정)만 등록 (리포트는 CSV만)")
+    credentials.append(google)
     fd, tmp = tempfile.mkstemp(suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
