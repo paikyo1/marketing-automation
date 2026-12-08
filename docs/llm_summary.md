@@ -188,7 +188,8 @@ Codex의 "ChatGPT로 로그인"은 ChatGPT 요금제로 **Codex(에이전트 도
 |---|---|---|
 | 인증 | `OPENAI_API_KEY` (`.env`) | 컨테이너 안에서 `codex login`으로 만든 `auth.json` (`codex_home` 볼륨) |
 | 비용 | 토큰 × 단가 (호출당 약 $0.02~0.04) | 추가 과금 없음. **구독 플랜의 Codex 사용 한도에서 차감** (`cost_usd`는 0, 토큰 수는 기록) |
-| 속도 | 수 초 | 에이전트 기동이 더해져 더 느리다 (제한 100초) |
+| 속도 | 수 초 | 에이전트 기동이 더해져 더 느리다 (제한 100초). 2026-12-08 실측 약 15초 |
+| 토큰 | 입력 약 2~3K | 2026-12-08 실측 입력 12,318 / 출력 513. Codex 자체 에이전트 지시문이 입력에 더해진다 |
 | 응답 형식 강제 | `text.format` json_schema | `--output-schema <파일>` (같은 엄격 스키마) |
 | 사용량 | `response.usage` | `--json` 이벤트 중 `turn.completed.usage` |
 | 데이터 보관 | `store=False` | `--ephemeral` (세션 기록을 디스크에 남기지 않음) |
