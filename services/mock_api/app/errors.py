@@ -22,6 +22,7 @@ STATUS_TO_CODE = {
     405: "METHOD_NOT_ALLOWED",
     429: "RESOURCE_EXHAUSTED",
     500: "INTERNAL",
+    503: "UNAVAILABLE",
 }
 
 
@@ -29,23 +30,26 @@ class ApiError(Exception):
     """라우트에서 의도적으로 내는 오류."""
 
     def __init__(self, status_code: int, message: str, details: list[ErrorDetail] | None = None,
-                 code: str | None = None):
+                 code: str | None = None, headers: dict[str, str] | None = None):
         self.status_code = status_code
         self.code = code or STATUS_TO_CODE.get(status_code, "UNKNOWN")
         self.message = message
         self.details = details
+        self.headers = headers  # 예: 429의 Retry-After, 401의 WWW-Authenticate
 
 
 def _response(status_code: int, code: str, message: str,
-              details: list[ErrorDetail] | None = None) -> JSONResponse:
+              details: list[ErrorDetail] | None = None,
+              headers: dict[str, str] | None = None) -> JSONResponse:
     body = ErrorResponse(error=ErrorBody(code=code, message=message, details=details))
-    return JSONResponse(status_code=status_code, content=body.model_dump(exclude_none=True))
+    return JSONResponse(status_code=status_code, content=body.model_dump(exclude_none=True),
+                        headers=headers)
 
 
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def handle_api_error(_: Request, exc: ApiError) -> JSONResponse:
-        return _response(exc.status_code, exc.code, exc.message, exc.details)
+        return _response(exc.status_code, exc.code, exc.message, exc.details, exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

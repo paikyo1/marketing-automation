@@ -36,5 +36,8 @@ Windows 11, VS Code, Docker Desktop(WSL2), Python 3.12, Git Bash / PowerShell. �
 - 테스트: 루트 `.venv`. 루트에서 `pytest`(DB 통합), `services/mock_api`에서 `pytest`(단위). Git Bash에서 Python 한글 출력은 `PYTHONUTF8=1`, 컨테이너 경로 인자는 `MSYS_NO_PATHCONV=1`.
 - DDL 변경 후 재적용: `docker compose exec postgres sh /ddl/apply_ddl.sh` (모든 DDL은 멱등).
 - n8n 등록: `scripts/n8n_setup.py`(Credential 고정 ID + `n8n/workflows/*.json` import, UI 수정분을 덮어쓰므로 주의). 워크플로우 JSON은 빌드 스크립트 없이 파일 자체가 원본이다.
-- WF1(수집) 끝에서 WF2(이상 감지·알림)를 Execute Workflow로 호출한다. 하위 워크플로우는 Publish된 버전만 실행되므로 import 후 게시가 필요하다(n8n_setup이 자동 처리). Slack Webhook URL은 `.env`의 `SLACK_WEBHOOK_URL` → `$env`(Phase 4는 mock_api의 Mock 수신기).
-- n8n CLI 실행: `docker compose exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=...` (서버가 5679 사용 중). E2E 테스트는 `run_date_override`를 고정한 사본 워크플로우를 import해 실행한다.
+- 워크플로우 구성: WF0(일일 파이프라인, Schedule 매일 09:00 KST) → WF1 Google / Meta / 자사몰 → WF2(이상 감지·알림)를 Execute Workflow로 차례로 호출. 모든 워크플로우의 Error Workflow는 WF9(실패 기록·알림). 호출 노드는 `executeOnce`, `onError: continueRegularOutput`, `alwaysOutputData`.
+- 하위 워크플로우·Error Workflow·Schedule은 Publish된 버전만 실행되고, import하면 게시가 풀린다. n8n_setup은 전부 import한 뒤 호출 대상 → WF0 순서로 게시한다. **WF0이 게시되면 n8n이 켜져 있는 동안 매일 09:00에 실제로 실행된다.**
+- Slack Webhook URL은 `.env`의 `SLACK_WEBHOOK_URL` → `$env`(현재 mock_api의 Mock 수신기). Meta형 API는 Bearer 토큰(`MOCK_META_ACCESS_TOKEN`), Google형·자사몰은 `X-API-Key`.
+- 장애 재현: mock_api `POST /mock/faults`(429/500/503, count, skip). 테스트 후 `DELETE /mock/faults`로 반드시 해제(남아 있으면 스케줄 실행이 실패).
+- n8n CLI 실행: `docker compose exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=...` (서버가 5679 사용 중). E2E 테스트는 `tests/n8n_cli.py`로 `run_date_override`를 고정하고 Execute Workflow·Schedule 트리거를 뺀 사본을 import해 실행한다.

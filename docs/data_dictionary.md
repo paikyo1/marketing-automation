@@ -7,6 +7,9 @@
 ```mermaid
 erDiagram
     PIPELINE_RUNS ||--o{ RAW_GOOGLE_ADS : "run_id"
+    PIPELINE_RUNS ||--o{ RAW_META_ADS : "run_id"
+    PIPELINE_RUNS ||--o{ RAW_STORE_ORDERS : "run_id"
+    PIPELINE_RUNS ||--o{ FACT_ORDERS : "last_run_id"
     PIPELINE_RUNS ||--o{ FACT_AD_PERFORMANCE : "last_run_id"
     DIM_CAMPAIGNS ||--o{ FACT_AD_PERFORMANCE : "source, account_id, campaign_id"
     FACT_AD_PERFORMANCE ||--|| MART_DAILY_CAMPAIGN_KPI : "view"
@@ -102,8 +105,11 @@ erDiagram
 |---|---|---|---|---|
 | `ops.pipeline_runs` | 수집 실행 기록. 누락과 실제 0의 구분 근거 | 매체 × 실행 1회 | PK `run_id` | 실행마다 새 행 (이력) |
 | `raw.raw_google_ads` | API 응답 원본 보존, 재처리·감사 | 실행 × 응답 페이지 | PK `raw_id`, UK `(run_id, page_no)` | append-only. 재실행 = 새 run_id |
+| `raw.raw_meta_ads` | Meta 응답 원본 (커서 페이지마다 1행) | 실행 × 응답 페이지 | 위와 같음 | 위와 같음 |
+| `raw.raw_store_orders` | 자사몰 응답 원본 (오프셋 페이지마다 1행) | 실행 × 응답 페이지 | 위와 같음 | 위와 같음 |
 | `core.dim_campaigns` | 캠페인명·상품·상태 (최신값) | 매체 × 계정 × 캠페인 | PK `(source, account_id, campaign_id)` | UPSERT (SCD1) |
 | `core.fact_ad_performance` | 매체 간 표준화된 일별 성과 | 일 × 매체 × 계정 × 캠페인 | PK `(source, account_id, campaign_id, stat_date)` | UPSERT. 재수집 시 최신 값으로 덮어씀 |
+| `core.fact_orders` | 자사몰 주문 (실매출). 매체 성과와 별개 | 주문 1건 | PK `order_id` | UPSERT. 재수집 시 상태(환불 등) 갱신 |
 | `mart.mart_daily_campaign_kpi` (VIEW) | 캠페인 일별 KPI | fact와 동일 | - | 뷰라 갱신 불필요 |
 | `ops.anomaly_rules` | 이상 감지 규칙(임계값·guard·유의성). 파일이 원본 | 지표 | PK `metric` | DDL 재적용 시 파일 값으로 덮어씀 |
 | `mart.mart_anomaly_alerts` | 감지된 이상 (지표 단위) | 일 × 캠페인 × 지표 | PK `alert_id`, UK `(stat_date, source, account_id, campaign_id, metric)` | UPSERT. 재평가에서 빠지면 `cleared` |
@@ -116,7 +122,12 @@ erDiagram
 |---|---|---|
 | `core.load_google_ads(run_id)` | `raw.raw_google_ads` → `core.dim_campaigns`, `core.fact_ad_performance` | 응답 평탄화, 문자열 숫자 캐스팅, `costMicros / 1,000,000`, 같은 run 안의 중복 키를 `DISTINCT ON`으로 정리, dim → fact 순서로 UPSERT. 반환: `rows_in_payload`, `facts_upserted`, `campaigns_upserted` |
 
-n8n WF1의 `core 표준화` 노드가 호출한다. 테스트: [tests/test_load_google_ads.py](../tests/test_load_google_ads.py)
+| `core.load_meta_ads(run_id)` | `raw.raw_meta_ads` → `core.dim_campaigns`, `core.fact_ad_performance` | 여러 페이지의 `data[]`를 펼침, `act_` 접두사 제거, `spend` 원 단위, 전환·전환 매출은 `actions`·`action_values`에서 **`purchase`만**. 반환: `rows_in_payload`, `facts_upserted`, `campaigns_upserted` |
+| `core.load_store_orders(run_id)` | `raw.raw_store_orders` → `core.fact_orders` | 여러 페이지의 `orders[]`를 펼침, 같은 주문이 두 페이지에 걸쳐 나오면 `DISTINCT ON (order_id)`로 1행만, UTM 정규화·채널 분류. 반환: `rows_in_payload`, `orders_upserted`, `duplicate_rows` |
+| `core.normalize_utm_source(text)` | 원본 표기 → 표준 표기 | 소문자·공백 제거. `facebook`·`fb`·`meta`·`instagram`·`ig` → `meta`, `google`·`google.*` → `google`, 빈 값 → NULL |
+| `core.channel_group(source, medium)` | 정규화된 source + medium → 채널 | `google_ads`, `meta_ads`, `naver_ads`, `other_paid`(유료 medium + 기타 source), `email`, `organic`, `no_utm`(둘 다 없음), `other` |
+
+n8n WF1(Google·Meta·자사몰)의 `core 표준화` 노드가 호출한다. 테스트: [tests/test_load_google_ads.py](../tests/test_load_google_ads.py), [tests/test_load_meta_store.py](../tests/test_load_meta_store.py)
 
 | 함수 | 입력 → 출력 | 하는 일 |
 |---|---|---|
@@ -129,7 +140,11 @@ n8n WF2가 호출한다. 규칙과 판정 방식: [anomaly_detection.md](anomaly
 
 - **raw는 페이지 단위 jsonb**: 응답을 행으로 쪼개지 않고 받은 그대로 저장한다. 표준화 규칙이 바뀌면 raw에서 다시 core를 만들 수 있다.
 - **캠페인 상태는 dim에**: Google형 API의 `campaign.status`는 조회 시점의 현재 값이다. 과거 날짜 fact에 넣으면 "11/20에 PAUSED였다"는 잘못된 사실이 된다.
-- **`conversion_value`는 매체 보고 기여 매출**: 매체마다 기여 기준이 달라 같은 주문이 여러 매체에 잡힐 수 있다. 자사몰 실매출(Phase 5 `fact_orders`)과 합산하지 않는다.
+- **`conversion_value`는 매체 보고 기여 매출**: 매체마다 기여 기준이 달라 같은 주문이 여러 매체에 잡힐 수 있다. 자사몰 실매출(`core.fact_orders`)과 합산하지 않는다.
+- **같은 fact 테이블에 두 매체**: Meta도 `core.fact_ad_performance`에 `source = 'meta_ads'`로 들어간다. 표준화를 core에서 끝냈기 때문에 KPI 뷰와 `mart.detect_anomalies`는 한 줄도 바꾸지 않고 Meta 캠페인을 평가한다.
+- **매체 매출과 실매출을 따로 두는 이유 (S6)**: Meta 픽셀이 빠지면 매체가 보고하는 전환이 급감하지만 `core.fact_orders`의 `channel_group = 'meta_ads'` 주문은 그대로다. 둘을 비교하면 "성과가 나빠졌다"와 "측정이 깨졌다"를 구분할 수 있다. 두 값을 합치면 이 단서가 사라진다.
+- **UTM 원본도 보관**: `utm_source_raw`를 남겨 두면 정규화 규칙이 틀렸을 때 raw를 다시 읽지 않고도 원인을 찾을 수 있다. `no_utm` 비율은 품질 검증(Phase 6) 대상이다.
+- **페이지 경계 중복**: 오프셋 페이지네이션은 조회 중에 새 주문이 들어오면 한 행이 두 페이지에 나올 수 있다. 그래서 적재 함수가 `order_id` 기준으로 한 번 더 정리하고, 몇 건을 정리했는지 `duplicate_rows`로 돌려준다.
 - **CHECK 제약은 최후 방어선**: 규칙을 어긴 행은 적재 전에 격리하는 것이 원칙이다(Phase 6). 제약이 터지면 문장 전체가 실패하기 때문이다.
 - **KPI는 VIEW**: 현재 데이터 규모(일 8행)에서는 갱신 단계를 두지 않는 편이 단순하고 항상 정확하다.
 - **알림과 발송을 분리**: `mart_anomaly_alerts`는 "무엇이 이상한가", `notification_log`는 "누구에게 보냈는가"다. 채널(Slack, Sheets)이 늘어도 알림 테이블은 그대로 두고 `channel` 값만 늘린다.

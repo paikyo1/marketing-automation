@@ -37,7 +37,8 @@ flowchart LR
 | 2 | Docker Compose + DB 스키마 | ✅ |
 | 3 | n8n 수집·적재 워크플로우 | ✅ |
 | 4 | 이상 감지 + Slack 알림 (MVP) | ✅ |
-| 5~10 | 매체 확장, 오류 처리, 정합성, LLM, Sheets, MCP | ⬜ |
+| 5 | Meta형·자사몰 추가, 페이지네이션, 재시도, 스케줄, Error Workflow | ✅ |
+| 6~10 | 정합성 검증, LLM, Sheets, MCP | ⬜ |
 
 전체 계획: [roadmap.md](docs/roadmap.md)
 
@@ -52,15 +53,18 @@ Copy-Item .env.example .env        # change-me 값을 모두 임의 문자열로
 docker compose up -d --build --wait
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe scripts\n8n_setup.py   # n8n Credential·워크플로우 등록
+.\.venv\Scripts\python.exe scripts\n8n_setup.py   # n8n Credential·워크플로우 등록·게시
 ```
+
+> `n8n_setup.py`가 WF0(일일 파이프라인)을 게시하므로, n8n 컨테이너가 켜져 있으면 **매일 09:00(KST)에 자동으로 실행**된다(Mock API만 호출). 원하지 않으면 n8n UI에서 WF0을 Unpublish한다.
 
 | 서비스 | 주소 (내 PC에서) |
 |---|---|
 | n8n 편집기 | http://localhost:5678 (최초 접속 시 소유자 계정 생성) |
 | Mock API Swagger | http://localhost:8000/docs |
 | PostgreSQL | `localhost:5442` / DB `marketing` |
-| Mock Slack 수신함 | http://localhost:8000/mock/slack/messages (WF2가 보낸 알림) |
+| Mock Slack 수신함 | http://localhost:8000/mock/slack/messages (WF2 이상 알림, WF9 실패 알림) |
+| Mock 장애 주입 | http://localhost:8000/mock/faults (429·500·503 재현) |
 
 테스트:
 

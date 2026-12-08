@@ -557,3 +557,163 @@ const icon = a.alerts.length >= 2 ? ':rotating_light:' : ':warning:';
 4. "어제 보낸 알림이 재수집 후 해소됐다"는 후속 메시지(스레드 답글)를 보내거나, 일일 요약에 해제 목록을 넣는다. 근본적으로는 전환이 충분히 집계된 뒤(예: 3일 후)에 평가하는 것이 낫다. 대신 알림이 늦어진다. Phase 5~6에서 다룬다.
 5. "집행이 멈췄다"는 운영 사건이다. 성과 이상과 다른 채널·담당자에게, 다른 규칙(예: 활성 캠페인인데 광고비 0원 또는 행 없음)으로 알린다. 그리고 "수집 실패로 행이 없음"과 "수집은 됐는데 실제로 0원"을 `ops.pipeline_runs`로 구분해야 한다(Phase 5~6).
 </details>
+
+---
+
+## Phase 5. 소스 확장과 운영 안정성
+
+> 준비: `docker compose up -d --wait`, `.\.venv\Scripts\python.exe scripts\n8n_setup.py --workflows`
+> 참고 문서: [api_specification.md](api_specification.md)(Meta·자사몰·장애 주입·`as_of`), [n8n_guide.md §2-3~2-6](n8n_guide.md), [data_dictionary.md](data_dictionary.md)
+> PowerShell에서 토큰 읽기: `$T = (Select-String '^MOCK_META_ACCESS_TOKEN=' .env).Line.Split('=',2)[1]`, `$K = (Select-String '^MOCK_API_KEY=' .env).Line.Split('=',2)[1]`
+> 아래 `curl`은 PowerShell 내장 별칭이 아닌 `curl.exe`를 쓴다.
+
+### 과제 5-1. 커서와 오프셋 페이지네이션을 손으로 따라가기
+**목표**: n8n 페이지네이션 설정이 실제로 어떤 요청을 보내는지 이해한다.
+
+**진행 방법**
+1. Meta 1페이지:
+   ```powershell
+   curl.exe -s "http://127.0.0.1:8000/api/meta-ads/campaigns?since=2026-11-04&until=2026-11-10&limit=10" -H "Authorization: Bearer $T"
+   ```
+2. 응답의 `paging.next` URL을 그대로 복사해 다시 호출한다. `next`가 없어질 때까지 반복하며 페이지 수와 행 수를 센다.
+3. 2번에서 얻은 `after` 값을 붙인 채로 `since`만 `2026-11-05`로 바꿔 호출해 본다.
+4. 자사몰: `page_size=100`으로 `page=1`을 호출해 `pagination.total_pages`를 확인하고, `page=total_pages+1`도 호출해 본다.
+5. n8n UI에서 WF1 Meta를 열고 `Meta Ads 조회` 노드의 Pagination 설정을 1~2번 과정과 대응시켜 본다.
+
+<details>
+<summary>정답·해설</summary>
+
+- Meta: 4개 캠페인 × 7일 = 28행, `limit=10`이면 3페이지(10, 10, 8). 마지막 페이지에는 `paging.next`가 없다. n8n의 `Response Contains Next URL` 모드가 하는 일이 정확히 2번이다.
+- 3번은 400(`after` 필드: "유효하지 않은 커서")이다. 커서 안에 조회 조건의 서명이 들어 있어서 다른 조건에 재사용할 수 없다. 실제 매체 API도 커서를 불투명한 값으로 다루라고 한다. **커서를 해석하거나 만들지 말고 받은 그대로 쓴다.**
+- 자사몰: 하루 약 150건이라 7일이면 약 1,080건 = 11페이지. 범위를 넘는 페이지는 오류가 아니라 빈 `orders`다. 그래서 n8n 완료 조건을 "빈 페이지"가 아니라 `page >= total_pages`로 두었다(빈 페이지를 한 번 더 받지 않는다).
+- 커서 방식은 서버가 위치를 기억하므로 조회 중에 데이터가 늘어도 행이 겹치거나 빠지지 않는다. 오프셋은 단순하지만 그 보장이 없어 `core.load_store_orders`가 `order_id`로 한 번 더 정리한다(`duplicate_rows`).
+</details>
+
+### 과제 5-2. 장애를 주입해 재시도와 실패 처리 관찰하기
+**목표**: Retry On Fail이 언제 회복시키고 언제 포기하는지, 포기했을 때 무엇이 남는지 확인한다.
+
+**진행 방법**
+1. Meta에 429 두 번을 주입한다.
+   ```powershell
+   curl.exe -s -X POST http://127.0.0.1:8000/mock/faults -H "Content-Type: application/json" -d '{\"target\":\"meta_ads\",\"status\":429,\"count\":2,\"retry_after\":1}'
+   ```
+2. n8n UI에서 **WF0 일일 파이프라인**을 열고 `실행 파라미터`의 `run_date_override`에 `2026-11-10`을 넣은 뒤 **Execute workflow**.
+3. 실행이 끝나면 왼쪽 **Executions**에서 WF1 Meta 실행을 열어 `Meta Ads 조회` 노드의 시도 결과를 본다.
+4. 이번에는 자사몰에 500 열 번을 주입하고(`"target":"store_orders","status":500,"count":10`) **CLI로** 실행한다.
+   ```powershell
+   docker compose exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=WF0DailyPipe0001
+   ```
+5. 아래를 확인한 뒤 장애를 해제한다(`curl.exe -s -X DELETE http://127.0.0.1:8000/mock/faults`).
+   ```sql
+   SELECT run_id, source, status, rows_loaded, left(error_message, 80)
+     FROM ops.pipeline_runs ORDER BY run_id DESC LIMIT 5;
+   ```
+   ```powershell
+   curl.exe -s "http://127.0.0.1:8000/mock/slack/messages?limit=3"
+   ```
+
+<details>
+<summary>정답·해설</summary>
+
+- 1~3번: 3번 시도 중 앞의 2번이 429, 3번째가 성공한다. 실행 결과는 성공이고 `pipeline_runs`는 `success`, 28행이다. 페이지네이션 노드의 재시도는 **1페이지부터 다시** 받는다. raw 적재가 HTTP 노드 뒤에 있으므로 중간에 받은 페이지가 중복 저장되지 않는다.
+- 4번은 왜 UI가 아니라 CLI인가: **Error Workflow는 편집기에서 수동 실행한 워크플로우의 실패에는 실행되지 않는다.** 스케줄·CLI·하위 워크플로우 실행의 실패에만 실행된다.
+- 4~5번: 자사몰은 500을 3번 받고 실패한다(장애 10번 중 3번 사용). 그 결과:
+  - `pipeline_runs`의 자사몰 행이 `failed`가 되고 `error_message`에 `자사몰 주문 조회`, `HTTP 500`이 들어간다(WF9가 `n8n_execution_id`로 행을 찾아 바꿈).
+  - Mock Slack에 실패 메시지가 1건 온다.
+  - Google·Meta는 `success`이고, WF2(이상 감지)도 실행된다. 호출 노드의 `On Error = Continue` 때문이다.
+- 장애 7번이 남아 있으므로 꼭 해제한다. 해제하지 않으면 다음 실행(또는 09:00 스케줄)도 실패한다.
+- 실패해도 내일 실행이 최근 7일을 다시 받으므로 데이터는 자연히 채워진다. 그 사이 "자사몰 데이터가 비어 있는 날"과 "실제 주문 0건"을 구분하는 근거가 `pipeline_runs`의 `failed` 행이다.
+</details>
+
+### 과제 5-3. 전환 지연과 재수집
+**목표**: 같은 날짜의 숫자가 조회 시점에 따라 바뀌는 현상을 보고, 최근 N일 재수집이 필요한 이유를 확인한다.
+
+**진행 방법**
+1. 11/5 전환_신규고객(Meta)의 `purchase`를 조회 시점별로 비교한다.
+   ```powershell
+   foreach ($a in '2026-11-06','2026-11-07','2026-11-08','2026-11-10','2026-11-20') {
+     $r = curl.exe -s "http://127.0.0.1:8000/api/meta-ads/campaigns?since=2026-11-05&until=2026-11-05&limit=1&as_of=$a" -H "Authorization: Bearer $T" | ConvertFrom-Json
+     "$a : " + ($r.data[0].actions | Where-Object action_type -eq 'purchase').value
+   }
+   ```
+2. 자사몰도 `as_of`를 바꿔 11/4 주문의 `REFUNDED` 건수를 비교한다(`as_of=2026-11-05`와 `2026-11-20`).
+3. `core.fact_ad_performance`에는 어느 시점의 값이 남아 있는지, 재수집 창이 3일이라면 무엇이 달라지는지 생각한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 1번 결과: 11/6 조회 3건 → 11/7부터 4건. 생성기는 전환의 80%가 다음 날, 나머지가 4일에 걸쳐 잡히게 만든다. 작은 캠페인이라 반올림 때문에 한 번만 바뀌었다.
+- 2번: 11/4 주문 124건 중 `REFUNDED`는 11/5 조회 시점에 0건, 11/20 조회 시점에 7건이다. 1~10일 뒤의 환불이 모두 반영됐다.
+- core에는 **마지막 재수집 시점**의 값이 있다(UPSERT, `last_run_id`). 매일 7일을 다시 받으므로 5일 안에 확정되는 전환은 모두 따라잡는다. 재수집 창을 3일로 줄이면 4~5일째에 늦게 잡힌 전환(약 5%)과, 4일 이후의 환불을 놓친다. 창의 길이는 "매체의 전환 확정 기간"과 "환불이 생길 수 있는 기간" 중 긴 쪽에 맞춘다. 환불은 최대 10일이라 7일 창으로도 일부를 놓친다 → 생각해 볼 질문 5-6의 4번.
+</details>
+
+### 과제 5-4. UTM 정규화와 채널 분류 확인
+**목표**: 자사몰 원천 데이터의 지저분한 표기를 core에서 어떻게 정리했는지 확인한다.
+
+**진행 방법**
+```sql
+SELECT utm_source_raw, utm_medium_raw, utm_source, channel_group, count(*)
+  FROM core.fact_orders GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC;
+
+SELECT channel_group, count(*) AS orders,
+       sum(order_amount) FILTER (WHERE status = 'PAID') AS paid_amount
+  FROM core.fact_orders GROUP BY 1 ORDER BY 2 DESC;
+
+SELECT core.normalize_utm_source(' Instagram '), core.channel_group('meta', 'Paid_Social');
+```
+1. `meta_ads`로 분류된 원본 표기가 몇 가지인지 센다.
+2. `no_utm`이 무엇으로 이루어졌는지 생각한다.
+3. `core.channel_group`에 `naver` + `display` 조합을 넣으면 어떻게 되는지 확인한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 1번: `facebook`, `fb`, `meta`, `instagram` 4가지가 모두 `meta`로 정규화된다. 원본(`utm_source_raw`)은 그대로 남겨 정규화 규칙이 틀렸을 때 추적할 수 있다.
+- 2번: 직접 유입(약 20%)과, 광고 유입인데 UTM이 빠진 주문(광고 유입의 5%)이 섞여 있다. 둘을 구분할 수 없다는 것 자체가 실무의 한계다. `no_utm` 비율이 갑자기 오르면 광고 링크의 UTM이 빠진 것일 수 있어 품질 검증(Phase 6) 대상이 된다.
+- 3번: `display`는 유료 medium 목록(`cpc`, `ppc`, `paid`, `paid_social`, `paidsocial`)에 없어 `other`가 된다. 새 표기가 생기면 함수를 고치고 `core.load_store_orders`를 다시 실행하면(raw가 남아 있으므로) 과거 주문도 다시 분류된다. 이것이 raw 보존의 효용이다.
+</details>
+
+### 과제 5-5. 매체 보고 전환 vs 자사몰 실주문 (S6)
+**목표**: 매체 매출과 자사몰 매출을 합치지 않고 따로 두는 이유를 데이터로 확인한다.
+
+**진행 방법**
+1. 11/4~11/10이 적재된 상태에서(WF0을 `run_date_override = 2026-11-10`으로 실행):
+   ```sql
+   SELECT f.stat_date,
+          sum(f.conversions) AS meta_reported,
+          (SELECT count(*) FROM core.fact_orders o
+            WHERE o.order_date = f.stat_date AND o.channel_group = 'meta_ads'
+              AND o.status <> 'CANCELLED') AS store_meta_orders
+     FROM core.fact_ad_performance f
+    WHERE f.source = 'meta_ads' AND f.stat_date BETWEEN '2026-11-04' AND '2026-11-10'
+    GROUP BY 1 ORDER BY 1;
+   ```
+2. 11/5 행을 다른 날과 비교한다.
+3. Meta가 보고한 전환이 자사몰 Meta 유입 주문보다 대체로 많은 이유를 생각한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 11/5만 Meta 보고 전환이 절반 수준(평소 약 55건 → 28건)으로 떨어지지만, 자사몰의 Meta 유입 주문은 평소와 비슷하다(23건). 이상 감지는 11/5 어드밴티지_쇼핑의 CVR·CPA·ROAS 알림을 낸다([anomaly_detection.md](anomaly_detection.md)). 이 표를 함께 보면 "광고 성과가 떨어졌다"가 아니라 "**측정(픽셀)이 깨졌다**"로 판단할 수 있다. 대응도 다르다: 입찰·소재 조정이 아니라 사이트 배포 확인.
+- 3번: 기여(attribution) 기준이 달라서다. Meta는 광고를 **본** 뒤(조회 기여) 다른 경로로 들어와 산 주문도 자기 전환으로 센다. 자사몰은 마지막 클릭의 UTM만 본다. 같은 주문이 Google과 Meta 양쪽 전환에 들어갈 수도 있다. 그래서 두 값을 더하면 실제보다 많아지고, 어느 한쪽만 보면 측정 문제를 알아챌 수 없다.
+- 이 Mock은 매체 데이터와 주문 데이터를 독립적으로 만들어 숫자가 서로 맞지 않는다. 실무에서는 두 값의 **비율**이 평소와 달라지는지를 본다.
+</details>
+
+### 생각해 볼 질문 5-6
+1. WF0은 Google → Meta → 자사몰을 직렬로 실행한다. 병렬로 바꾸면 무엇이 좋아지고 무엇을 새로 보장해야 할까?
+2. Retry On Fail은 400·401도 3번 시도한다. 이게 문제가 되는 API는 어떤 경우일까?
+3. 페이지 7까지 받고 8페이지에서 계속 실패했다. 지금 설계에서는 raw에 무엇이 남을까? "받은 데까지라도 저장"하는 방식과 비교하면?
+4. 환불은 최대 10일 뒤에 생기는데 재수집 창은 7일이다. 어떻게 보완할까?
+5. 09:00에 n8n이 꺼져 있어서 실행이 건너뛰어졌다. 누가 어떻게 알아챌 수 있을까?
+6. Error Workflow(WF9) 자체가 실패하면(예: Slack 장애) 어떻게 될까?
+
+<details>
+<summary>정답·해설</summary>
+
+1. 전체 소요 시간이 줄고, 한 소스의 지연이 다른 소스를 막지 않는다. 대신 "세 소스 적재가 모두 끝난 뒤 이상 감지"를 따로 보장해야 한다(n8n의 Merge 노드로 기다리거나, 이상 감지를 별도 스케줄로 분리하고 `pipeline_runs`로 준비 여부 확인). 매체 API의 동시 호출 한도도 고려해야 한다. 하루 한 번, 수십 초짜리라 지금은 직렬이 단순하다.
+2. 호출 횟수 자체에 한도가 있거나(실패 호출도 한도를 깎음), 인증 실패가 반복되면 계정을 잠그는 API. 또는 POST처럼 멱등이 아닌 요청(중복 생성). HTTP 노드의 "Never Error"로 응답을 받고 상태 코드별로 분기해 4xx는 즉시 실패시킨다.
+3. 아무것도 남지 않는다. HTTP 노드가 실패하면 raw 적재 노드는 실행되지 않는다. 장점: 일부 페이지만 들어간 반쪽 데이터가 core로 가지 않는다(원자성). 단점: 큰 응답에서 마지막 페이지 실패로 전부를 다시 받아야 한다. "받은 데까지 저장"하려면 페이지마다 저장하고 마지막 커서를 기록해 이어 받기(resume)를 해야 하며, core 표준화는 모든 페이지가 모였을 때만 해야 한다.
+4. 재수집 창을 소스별로 다르게 둔다(자사몰 14일, 광고 7일). 또는 매일 7일 + 주 1회 30일 재수집. 실제 쇼핑몰 API라면 "최근 N일 동안 **변경된** 주문"(`updated_since`)을 조회하는 방식이 가장 정확하다.
+5. 실행되지 않은 것은 Error Workflow로 알 수 없다(실패가 아니라 부재). 별도의 감시가 필요하다: "오늘 10:00까지 `pipeline_runs`에 성공 행이 없으면 알림" 같은 검사를 n8n 밖(예: 다른 스케줄러, 모니터링 서비스의 heartbeat)에서 해야 한다. 같은 n8n 안에서 감시하면 n8n이 꺼졌을 때 감시도 함께 꺼진다.
+6. Error Workflow의 실패에는 다시 Error Workflow가 실행되지 않는다(무한 반복 방지). 그래서 WF9는 단순하게 두고(Slack 전송에 Retry), 실행 기록 갱신을 알림보다 먼저 한다. 알림이 실패해도 `pipeline_runs`에는 `failed`가 남아 5번의 감시나 다음 날 확인으로 찾을 수 있다.
+</details>

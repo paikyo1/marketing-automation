@@ -11,6 +11,7 @@ import pytest
 from conftest import ENV
 
 GENERIC, PMAX, YOUTUBE = "21000000002", "21000000003", "21000000006"  # S2, S3, S5 대상
+META_ADV_SHOPPING = "120200000000003"  # S6 대상
 
 
 def fetch(date_from: str, date_to: str) -> dict:
@@ -41,6 +42,35 @@ def db(etl, payload):
     etl.execute("SELECT core.load_google_ads(%s)", (run_id,))
     etl.execute("DELETE FROM mart.mart_anomaly_alerts")
     return etl
+
+
+def fetch_meta_pages(since: str, until: str, as_of: str) -> list[dict]:
+    """커서 페이지네이션: paging.next가 없을 때까지 따라간다. as_of를 고정해 전환 지연 결과를 재현 가능하게."""
+    url = (f"http://127.0.0.1:8000/api/meta-ads/campaigns?since={since}&until={until}"
+           f"&limit=100&as_of={as_of}")
+    pages = []
+    while url:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {ENV['MOCK_META_ACCESS_TOKEN']}"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.load(resp)
+        pages.append(body)
+        url = body["paging"].get("next")
+    return pages
+
+
+@pytest.fixture
+def meta_db(db):
+    """db에 Meta 10/01~11/16(as_of 11/20, 전환 확정 후 시점)을 더 적재한다."""
+    pages = fetch_meta_pages("2026-10-01", "2026-11-16", "2026-11-20")
+    run_id = db.execute("""
+        INSERT INTO ops.pipeline_runs (workflow, source, run_date, window_start, window_end, status)
+        VALUES ('test', 'meta_ads', '2026-11-16', '2026-10-01', '2026-11-16', 'success') RETURNING run_id
+    """).fetchone()[0]
+    for no, page in enumerate(pages, 1):
+        db.execute("INSERT INTO raw.raw_meta_ads (run_id, page_no, request_params, payload) "
+                   "VALUES (%s, %s, '{}', %s::jsonb)", (run_id, no, json.dumps(page, ensure_ascii=False)))
+    db.execute("SELECT core.load_meta_ads(%s)", (run_id,))
+    return db
 
 
 def detect(conn, d: str) -> dict:
@@ -78,6 +108,15 @@ def test_s3_cvr_drop_is_significant(db):
          WHERE stat_date = '2026-10-14' AND campaign_id = %s AND metric = 'cvr'
     """, (PMAX,)).fetchone()[0]
     assert sig["observed"] < sig["expected"] and sig["z"] <= -3
+
+
+def test_s6_meta_pixel_drop_detected_with_same_rules(meta_db):
+    # 매체가 달라도 core에서 표준화했으므로 같은 규칙·같은 함수로 탐지된다
+    detect(meta_db, "2026-11-05")
+    alerts = open_alerts(meta_db, "2026-11-05")
+    assert {"cvr", "cpa", "roas"} <= alerts[META_ADV_SHOPPING]
+    meta_hits = {cid for cid in alerts if cid.startswith("1202")}
+    assert meta_hits == {META_ADV_SHOPPING}  # 다른 Meta 캠페인은 오탐 없음
 
 
 def test_s5_zero_spend_is_not_an_anomaly_alert(db):
