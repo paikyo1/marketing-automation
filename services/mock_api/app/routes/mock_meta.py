@@ -1,0 +1,34 @@
+"""Mock 전용 메타 정보. 실제 광고 API에는 없는 엔드포인트다.
+
+심어 둔 시나리오(정답지)를 확인해 이상 감지 결과를 검증하거나 데모 날짜를 고르는 데 쓴다.
+"""
+
+from fastapi import APIRouter
+
+from ..data_generator.campaigns import GOOGLE_CAMPAIGNS
+from ..data_generator.scenarios import GOOGLE_SCENARIOS
+
+router = APIRouter(prefix="/mock", tags=["mock-meta"])
+
+
+@router.get("/scenarios", summary="심어 둔 성과 변화 시나리오 목록 (Mock 전용)")
+def list_scenarios() -> dict:
+    names = {c.id: c.name for c in GOOGLE_CAMPAIGNS}
+    return {
+        "google_ads": [
+            {
+                "id": s.id,
+                "title": s.title,
+                "description": s.description,
+                "start": s.start.isoformat(),
+                "end": s.end.isoformat(),
+                "ramp": s.ramp,
+                "campaigns": ([{"id": cid, "name": names[cid]} for cid in s.campaign_ids]
+                              if s.campaign_ids else "ALL"),
+                "multipliers": {k: getattr(s, k) for k in ("spend", "cpm", "ctr", "cvr", "aov")
+                                if getattr(s, k) != 1.0},
+                "expected_anomalies": list(s.expected_anomalies),
+            }
+            for s in GOOGLE_SCENARIOS
+        ]
+    }
