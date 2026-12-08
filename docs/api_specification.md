@@ -307,3 +307,52 @@ Content-Type: application/json
 
 - 다른 API와 달리 오류 형식이 JSON이 아니라 **평문 코드**다. 실제 Slack이 그렇게 응답하기 때문이다.
 - 메시지는 메모리에만 보관한다. `mock_api` 컨테이너가 재시작되면 사라진다.
+
+## 7. analytics_api (Phase 7, 내부 서비스)
+
+Mock API와 달리 **외부 세계가 아니라 이 프로젝트의 내부 서비스**다. 이상 감지 결과를 요약한다. 개념·설계: [llm_summary.md](llm_summary.md)
+
+- 주소: 컨테이너 간 `http://analytics_api:8001`, 호스트 `http://127.0.0.1:8001` (Swagger `/docs`)
+- 인증 없음. 호출하면 과금될 수 있으므로 포트를 `127.0.0.1`에만 연다.
+
+### GET /health
+
+```json
+{"status": "ok", "llm_enabled": false, "llm_key_configured": false, "llm_model": "claude-opus-5-5"}
+```
+Key 값은 돌려주지 않는다.
+
+### POST /v1/anomaly-summaries
+
+요청 본문 = `ops.v_pending_slack_alerts.llm_input` (캠페인 1개 × 평가일의 알림 묶음). **선언되지 않은 필드가 있으면 422.**
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `stat_date` | date | 평가일 |
+| `source` | `google_ads` / `meta_ads` | |
+| `channel_type`, `campaign_name` | string | |
+| `baseline_period` | [date, date] | 기준 7일의 시작·끝 |
+| `alerts[]` | object (1~10개) | `metric`, `label`, `direction`(up/down), `current_value`, `baseline_value`, `change_rate`, `threshold`, `rule_summary`, `check_items[]`, `significance`({observed, expected, z} 또는 null) |
+| `current`, `baseline`, `changes` | {지표: 숫자} | 관련 지표 전체. 키는 `spend, impressions, clicks, conversions, conversion_value, ctr, cpc, cvr, cpa, roas`만 허용 |
+
+응답 (항상 200. LLM이 실패해도 템플릿으로 채운다)
+
+```json
+{
+  "summary": {
+    "summary": "…",
+    "observations": ["광고비: 387,788원 → 737,637원 (+90%)"],
+    "hypotheses": [{"hypothesis": "…", "evidence": "…", "confidence": "low"}],
+    "metrics_to_check": ["CPC (+76%)"],
+    "recommended_checks": ["예산·입찰가 설정 변경 이력"]
+  },
+  "meta": {
+    "source": "template", "fallback_reason": "disabled",
+    "provider": null, "model": null, "prompt_version": "anomaly-summary-v1",
+    "input_hash": "<sha256>", "input_tokens": 0, "output_tokens": 0,
+    "cost_usd": 0.0, "latency_ms": 0, "request_id": null
+  }
+}
+```
+
+`fallback_reason`: `disabled`, `no_api_key`, `auth_error`, `permission_denied`, `model_not_found`, `rate_limited`, `bad_request`, `api_error_<상태코드>`, `timeout`, `connection_error`, `refusal`, `max_tokens`, `empty_output`, `invalid_output`

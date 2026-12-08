@@ -104,7 +104,7 @@ erDiagram
         numeric change_rate
         jsonb context
         text summary_text
-        text summary_source "template (Phase 7: llm)"
+        text summary_source "template (AI 요약은 ops.ai_summaries)"
         text status "open/cleared"
     }
     NOTIFICATION_LOG {
@@ -138,6 +138,10 @@ erDiagram
 | `mart.mart_daily_channel_kpi` (VIEW) | 채널 일별 KPI. 매체 기여 매출과 자사몰 실매출을 나란히 (Phase 6) | 일 × 채널 | - | 뷰 |
 | `mart.mart_daily_store_kpi` (VIEW) | 자사몰 일별 KPI (주문·순매출·AOV·환불률) (Phase 6) | 일 | - | 뷰 |
 | `mart.mart_pipeline_daily_status` (VIEW) | 날짜별 수집 상태. 누락과 실제 0 구분 (Phase 6) | 일 × 소스 | - | 뷰 |
+| `ops.ai_summaries` | AI 요약 요청 기록: 보낸 입력(`llm_input`), 요약 JSON, 출처(`llm`/`template`/`sql_template`), 대체 이유, 모델, 토큰, 추정 비용 (Phase 7) | 요청 1회 (일 × 캠페인) | PK `summary_id` | 이력. 재발송 시 새 행 |
+| `ops.v_llm_usage_daily` (VIEW) | 일별·출처별·모델별 요청 수, LLM 호출 수, 토큰, 추정 비용 (Phase 7) | 일 × 출처 × 모델 | - | 뷰 |
+
+`ops.v_pending_slack_alerts`에는 Phase 7에서 `llm_input` 컬럼(LLM에 보낼 수 있는 필드만 고른 JSON)이 추가됐다. 필드 목록: [api_specification.md §7](api_specification.md)
 
 ## 적재 함수
 

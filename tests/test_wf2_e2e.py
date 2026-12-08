@@ -4,6 +4,9 @@
 - 시나리오 날짜(2026-11-10, S2 일반키워드_검색 입찰가 급등)에 Slack 메시지 1건
 - 같은 날짜로 다시 실행해도 메시지가 추가되지 않는다 (ops.notification_log)
 
+Phase 7: 메시지에 요약 블록이 들어가고, 요약 요청이 ops.ai_summaries에 1행 남는다.
+LLM이 꺼져 있으면(기본) analytics_api의 템플릿 요약이며 비용은 0이다.
+
 준비: 대상 날짜의 알림(발송 기록은 CASCADE)과 Mock Slack 수신함을 비우고,
 평가에 필요한 core 데이터(기준 7일 + 평가일)를 Mock API에서 직접 적재해 둔다.
 """
@@ -43,6 +46,7 @@ def two_runs():
     load_core(BASE_START, RUN_DATE)
     with connect("etl") as conn:
         conn.execute("DELETE FROM mart.mart_anomaly_alerts WHERE stat_date = %s", (RUN_DATE,))
+        conn.execute("DELETE FROM ops.ai_summaries WHERE stat_date = %s", (RUN_DATE,))
     mock("DELETE", "/mock/slack/messages")
     import_copy("wf2_detect_alert.json", TEST_WF_ID, RUN_DATE)
 
@@ -81,3 +85,25 @@ def test_notification_log_matches_open_alerts(two_runs):
              WHERE a.stat_date = %s AND a.status = 'open'
         """, (RUN_DATE,)).fetchone()
     assert open_ids and logged == open_ids
+
+
+def test_message_has_summary_and_source_footer(two_runs):
+    _, messages, _, _ = two_runs
+    text = json.dumps(messages[0]["blocks"], ensure_ascii=False)
+    assert "*요약*" in text and "*확인해 볼 것*" in text
+    # LLM 기본 꺼짐 → analytics_api 템플릿 요약 (원인 가설은 확신도 '낮음'으로만 제시)
+    assert "규칙 기반 템플릿 요약 (LLM 미사용: disabled)" in text
+    assert "확신도 낮음" in text
+
+
+def test_ai_summary_recorded_once_without_cost(two_runs):
+    with connect("etl") as conn:
+        rows = conn.execute("""
+            SELECT summary_source, fallback_reason, provider, cost_usd, llm_input, summary, input_hash
+              FROM ops.ai_summaries WHERE stat_date = %s
+        """, (RUN_DATE,)).fetchall()
+    assert len(rows) == 1                                   # 재실행은 미발송 알림이 없어 요약 요청도 없다
+    source, reason, provider, cost, llm_input, summary, input_hash = rows[0]
+    assert (source, reason, provider, float(cost)) == ("template", "disabled", None, 0.0)
+    assert "account_id" not in llm_input and "campaign_id" not in llm_input
+    assert summary["recommended_checks"] and len(input_hash) == 64

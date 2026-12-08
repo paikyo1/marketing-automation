@@ -34,7 +34,32 @@ SELECT a.stat_date,
            'summary',       a.summary_text,
            'check_items',   to_jsonb(r.check_items)
        ) ORDER BY a.alert_id) AS alerts,
-       (array_agg(a.context ORDER BY a.alert_id))[1] AS context
+       (array_agg(a.context ORDER BY a.alert_id))[1] AS context,
+       -- Phase 7: AI 요약 요청 본문. LLM으로 보낼 수 있는 필드만 여기서 고른다 (화이트리스트 1단계).
+       -- account_id·campaign_id·내부 ID는 넣지 않는다. analytics_api가 선언되지 않은 필드를 다시 거부한다(2단계).
+       -- (CREATE OR REPLACE VIEW는 기존 컬럼 뒤에 새 컬럼을 붙이는 변경만 허용하므로 마지막에 둔다)
+       jsonb_build_object(
+           'stat_date',       a.stat_date,
+           'source',          a.source,
+           'channel_type',    d.channel_type,
+           'campaign_name',   d.campaign_name,
+           'baseline_period', (array_agg(a.context -> 'baseline_period' ORDER BY a.alert_id))[1],
+           'alerts', jsonb_agg(jsonb_build_object(
+               'metric',         a.metric,
+               'label',          r.metric_label,
+               'direction',      a.direction,
+               'current_value',  a.current_value,
+               'baseline_value', a.baseline_value,
+               'change_rate',    round(a.change_rate, 4),
+               'threshold',      a.threshold,
+               'rule_summary',   a.summary_text,
+               'check_items',    to_jsonb(r.check_items),
+               'significance',   a.context -> 'significance'
+           ) ORDER BY a.alert_id),
+           'current',  (array_agg(a.context -> 'current'  ORDER BY a.alert_id))[1],
+           'baseline', (array_agg(a.context -> 'baseline' ORDER BY a.alert_id))[1],
+           'changes',  (array_agg(a.context -> 'changes'  ORDER BY a.alert_id))[1]
+       ) AS llm_input
   FROM mart.mart_anomaly_alerts a
   JOIN core.dim_campaigns d USING (source, account_id, campaign_id)
   JOIN ops.anomaly_rules r USING (metric)

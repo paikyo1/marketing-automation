@@ -118,7 +118,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT stat_date::text AS stat_date, source, account_id, campaign_id, campaign_name, channel_type,\n       alert_ids, alerts, context\n  FROM ops.v_pending_slack_alerts\n WHERE stat_date = $1::date\n ORDER BY campaign_id;",
+        "query": "SELECT stat_date::text AS stat_date, source, account_id, campaign_id, campaign_name, channel_type,\n       alert_ids, alerts, context, llm_input\n  FROM ops.v_pending_slack_alerts\n WHERE stat_date = $1::date\n ORDER BY campaign_id;",
         "options": {
           "queryReplacement": "={{ [ $json.run_date ] }}"
         }
@@ -142,19 +142,42 @@
     },
     {
       "parameters": {
+        "method": "POST",
+        "url": "http://analytics_api:8001/v1/anomaly-summaries",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_input) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "34737f6e-ad25-5d96-ace4-f68bf7425759",
+      "name": "AI 요약 요청",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "analytics_api (LLM 또는 템플릿). 실패해도 계속",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "// 미발송 알림(캠페인 단위 1행 = item 1개)을 Slack 메시지로 만든다.\n// 숫자·문장은 SQL이 이미 만들었다 (fmt_metric, summary_text). 여기서는 '배치'만 한다.\n// 조회 결과가 0행이면 Postgres 노드가 빈 결과 표시용 item을 낼 수 있으므로 alert_ids가 있는 것만 쓴다.\nconst out = [];\nfor (const item of $input.all()) {\n  const a = item.json;\n  if (!Array.isArray(a.alert_ids) || a.alert_ids.length === 0) continue;\n\n  const lines = a.alerts.map(\n    (x) => `• *${x.label}* ${x.baseline_fmt} → ${x.current_fmt} (*${x.change_fmt}*)`\n  );\n  // 같은 확인 항목이 여러 지표에 걸쳐 나오므로 중복 제거\n  const checks = [...new Set(a.alerts.flatMap((x) => x.check_items ?? []))];\n  const base = a.context?.baseline_period ?? [];\n  const sig = a.context?.significance;\n\n  const blocks = [\n    { type: 'header', text: { type: 'plain_text', text: `광고 이상 감지 | ${a.campaign_name}` } },\n    {\n      type: 'section',\n      text: {\n        type: 'mrkdwn',\n        text: `*${a.stat_date}* · ${a.source} · ${a.channel_type}\\n` +\n              `기준: 직전 7일 (${base[0] ?? '?'} ~ ${base[1] ?? '?'})`,\n      },\n    },\n    { type: 'section', text: { type: 'mrkdwn', text: lines.join('\\n') } },\n    { type: 'section', text: { type: 'mrkdwn', text: a.alerts.map((x) => x.summary).join('\\n') } },\n  ];\n  if (sig) {\n    blocks.push({\n      type: 'context',\n      elements: [{ type: 'mrkdwn', text: `전환 ${sig.observed}건 (기준 효율이면 약 ${sig.expected}건, z=${sig.z})` }],\n    });\n  }\n  if (checks.length) {\n    blocks.push({ type: 'divider' });\n    blocks.push({\n      type: 'section',\n      text: { type: 'mrkdwn', text: '*확인해 볼 것*\\n' + checks.map((c) => `• ${c}`).join('\\n') },\n    });\n  }\n  blocks.push({\n    type: 'context',\n    elements: [{ type: 'mrkdwn', text: `규칙 기반 템플릿 요약 · alert_id ${a.alert_ids.join(', ')}` }],\n  });\n\n  out.push({\n    json: {\n      alert_ids: a.alert_ids,\n      campaign_name: a.campaign_name,\n      // text는 알림 미리보기·blocks를 못 그리는 클라이언트용 대체 문구\n      payload: { text: `[광고 이상] ${a.campaign_name} ${a.stat_date}: ` + a.alerts.map((x) => `${x.label} ${x.change_fmt}`).join(', '), blocks },\n    },\n  });\n}\nreturn out;\n"
+        "jsCode": "// 미발송 알림(캠페인 단위 1행)과 AI 요약 응답을 합쳐 Slack 메시지를 만든다.\n// - 숫자 줄(기준 → 평가일)은 SQL이 만든 값 그대로 쓴다. LLM은 숫자를 만들지 않는다.\n// - AI 요약 요청은 item마다 1개씩 같은 순서로 응답한다 (실패해도 error item 1개) → 인덱스로 짝을 맞춘다.\n// - analytics_api에 닿지 못했으면 SQL 문장(summary_text)과 규칙 확인 항목으로 보낸다 (sql_template).\nconst rows = $('미발송 알림 조회').all();\nconst responses = $input.all();\nconst CONF = { low: '낮음', medium: '보통', high: '높음' };\nconst out = [];\n\nrows.forEach((row, i) => {\n  const a = row.json;\n  if (!Array.isArray(a.alert_ids) || a.alert_ids.length === 0) return;\n\n  const r = responses[i]?.json ?? {};\n  const ok = r.summary && r.meta && !r.error;\n  const ai = ok ? r.summary : null;\n  const meta = ok ? r.meta : {};\n  const source = ok ? meta.source : 'sql_template';\n\n  const lines = a.alerts.map(\n    (x) => `• *${x.label}* ${x.baseline_fmt} → ${x.current_fmt} (*${x.change_fmt}*)`\n  );\n  const ruleChecks = [...new Set(a.alerts.flatMap((x) => x.check_items ?? []))];\n  const checks = ai?.recommended_checks?.length ? ai.recommended_checks : ruleChecks;\n  const base = a.context?.baseline_period ?? [];\n  const sig = a.context?.significance;\n\n  const blocks = [\n    { type: 'header', text: { type: 'plain_text', text: `광고 이상 감지 | ${a.campaign_name}` } },\n    {\n      type: 'section',\n      text: {\n        type: 'mrkdwn',\n        text: `*${a.stat_date}* · ${a.source} · ${a.channel_type}\\n` +\n              `기준: 직전 7일 (${base[0] ?? '?'} ~ ${base[1] ?? '?'})`,\n      },\n    },\n    { type: 'section', text: { type: 'mrkdwn', text: lines.join('\\n') } },\n    {\n      type: 'section',\n      text: { type: 'mrkdwn', text: '*요약*\\n' + (ai?.summary ?? a.alerts.map((x) => x.summary).join('\\n')) },\n    },\n  ];\n  if (sig) {\n    blocks.push({\n      type: 'context',\n      elements: [{ type: 'mrkdwn', text: `전환 ${sig.observed}건 (기준 효율이면 약 ${sig.expected}건, z=${sig.z})` }],\n    });\n  }\n  if (ai?.hypotheses?.length) {\n    blocks.push({\n      type: 'section',\n      text: {\n        type: 'mrkdwn',\n        text: '*원인 가설* _(검증 전 추정)_\\n' + ai.hypotheses\n          .map((h) => `• ${h.hypothesis}\\n   근거: ${h.evidence} · 확신도 ${CONF[h.confidence] ?? h.confidence}`)\n          .join('\\n'),\n      },\n    });\n  }\n  if (ai?.metrics_to_check?.length) {\n    blocks.push({\n      type: 'section',\n      text: { type: 'mrkdwn', text: '*추가로 볼 지표*\\n' + ai.metrics_to_check.map((m) => `• ${m}`).join('\\n') },\n    });\n  }\n  if (checks.length) {\n    blocks.push({ type: 'divider' });\n    blocks.push({\n      type: 'section',\n      text: { type: 'mrkdwn', text: '*확인해 볼 것*\\n' + checks.map((c) => `• ${c}`).join('\\n') },\n    });\n  }\n  const footer = {\n    llm: `AI 요약 (${meta.model}) · 가설은 사실이 아닌 추정입니다`,\n    template: `규칙 기반 템플릿 요약 (LLM 미사용: ${meta.fallback_reason})`,\n    sql_template: '규칙 기반 템플릿 요약 (analytics_api 응답 없음)',\n  }[source];\n  blocks.push({\n    type: 'context',\n    elements: [{ type: 'mrkdwn', text: `${footer} · alert_id ${a.alert_ids.join(', ')}` }],\n  });\n\n  out.push({\n    json: {\n      alert_ids: a.alert_ids,\n      campaign_name: a.campaign_name,\n      // text는 알림 미리보기·blocks를 못 그리는 클라이언트용 대체 문구\n      payload: { text: `[광고 이상] ${a.campaign_name} ${a.stat_date}: ` + a.alerts.map((x) => `${x.label} ${x.change_fmt}`).join(', '), blocks },\n      // ops.ai_summaries에 남길 값 (AI 요약 기록 노드)\n      ai_record: {\n        stat_date: a.stat_date,\n        source: a.source,\n        account_id: a.account_id,\n        campaign_id: a.campaign_id,\n        alert_ids: a.alert_ids,\n        llm_input: a.llm_input,\n        summary: ai,\n        summary_source: source,\n        fallback_reason: ok ? meta.fallback_reason : 'analytics_api_error: ' + (r.error?.message ?? 'no response'),\n        input_hash: meta.input_hash ?? null,\n        provider: meta.provider ?? null,\n        model: meta.model ?? null,\n        prompt_version: meta.prompt_version ?? null,\n        input_tokens: meta.input_tokens ?? 0,\n        output_tokens: meta.output_tokens ?? 0,\n        cost_usd: meta.cost_usd ?? 0,\n        latency_ms: meta.latency_ms ?? null,\n        request_id: meta.request_id ?? null,\n      },\n    },\n  });\n});\nreturn out;\n"
       },
       "id": "49b9704d-9061-544a-b87a-2f6197b48cf3",
       "name": "Slack 메시지 생성",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1100,
+        1320,
         0
       ],
-      "notes": "캠페인 1개 = 메시지 1개 (Block Kit)",
+      "notes": "캠페인 1개 = 메시지 1개 (AI 요약 + 규칙 수치)",
       "notesInFlow": true
     },
     {
@@ -179,7 +202,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        1320,
+        1540,
         0
       ],
       "notes": "Incoming Webhook (URL은 .env → $env)",
@@ -199,7 +222,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.9,
       "position": [
-        1540,
+        1760,
         -100
       ],
       "credentials": {
@@ -221,10 +244,35 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        1540,
+        1760,
         120
       ],
       "notes": "성공분 기록 후 실행을 실패로 표시",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ops.ai_summaries (n8n_execution_id, stat_date, source, account_id, campaign_id, alert_ids,\n       input_hash, llm_input, summary, summary_source, fallback_reason, provider, model, prompt_version,\n       input_tokens, output_tokens, cost_usd, latency_ms, request_id)\nSELECT $2, r.stat_date, r.source, r.account_id, r.campaign_id, r.alert_ids,\n       r.input_hash, r.llm_input, r.summary, r.summary_source, r.fallback_reason, r.provider, r.model,\n       r.prompt_version, coalesce(r.input_tokens, 0), coalesce(r.output_tokens, 0),\n       coalesce(r.cost_usd, 0), r.latency_ms, r.request_id\n  FROM jsonb_to_record($1::jsonb) AS r(stat_date date, source text, account_id text, campaign_id text,\n       alert_ids bigint[], input_hash text, llm_input jsonb, summary jsonb, summary_source text,\n       fallback_reason text, provider text, model text, prompt_version text, input_tokens int,\n       output_tokens int, cost_usd numeric, latency_ms int, request_id text)\nRETURNING summary_id, summary_source;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.ai_record), $execution.id ] }}"
+        }
+      },
+      "id": "e64fa9a6-ac74-5709-ab77-d91b210a6db9",
+      "name": "AI 요약 기록",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1540,
+        -220
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "요약·토큰·비용·보낸 입력 (Slack 전송보다 먼저 실행)",
       "notesInFlow": true
     }
   ],
@@ -277,7 +325,7 @@
       "main": [
         [
           {
-            "node": "Slack 메시지 생성",
+            "node": "AI 요약 요청",
             "type": "main",
             "index": 0
           }
@@ -287,6 +335,11 @@
     "Slack 메시지 생성": {
       "main": [
         [
+          {
+            "node": "AI 요약 기록",
+            "type": "main",
+            "index": 0
+          },
           {
             "node": "Slack 전송",
             "type": "main",
@@ -318,6 +371,17 @@
         [
           {
             "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI 요약 요청": {
+      "main": [
+        [
+          {
+            "node": "Slack 메시지 생성",
             "type": "main",
             "index": 0
           }
