@@ -31,7 +31,8 @@ def n8n_running() -> bool:
     return compose("exec", "-T", "n8n", "true").returncode == 0
 
 
-def import_copy(filename: str, test_id: str, run_date: str) -> None:
+def import_copy(filename: str, test_id: str, run_date: str, patch=None) -> None:
+    """patch: 사본을 import하기 전에 고칠 함수 (예: 장애 재현을 위해 노드 URL 변경). 원본 파일은 바뀌지 않는다."""
     wf = json.loads((WORKFLOWS / filename).read_text(encoding="utf-8"))
     wf["id"], wf["name"] = test_id, f"[E2E 테스트용] {wf['name']} (자동 생성, 수정 금지)"
     removed = {n["name"] for n in wf["nodes"] if n["type"] in EXTRA_TRIGGERS}
@@ -40,6 +41,8 @@ def import_copy(filename: str, test_id: str, run_date: str) -> None:
         wf["connections"].pop(name, None)
     params = next(n for n in wf["nodes"] if n["name"] == "실행 파라미터")
     params["parameters"]["assignments"]["assignments"][0]["value"] = run_date
+    if patch:
+        patch(wf)
 
     fd, tmp = tempfile.mkstemp(suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:

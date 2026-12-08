@@ -318,6 +318,28 @@ flowchart LR
 - 경고는 소스별로 보내지 않고 WF0 끝에서 한 메시지로 모은다. 사람이 하루에 받는 메시지 수를 줄이기 위해서다.
 - 실패(error)는 여기 나오지 않는다. 이미 WF9가 알렸기 때문이다.
 
+## 2-8. AI 요약 (Phase 7)
+
+WF2 `미발송 알림 조회` 뒤에 노드 두 개가 붙었다. 개념·설계는 [llm_summary.md](llm_summary.md).
+
+```mermaid
+flowchart LR
+    Q["미발송 알림 조회<br/>(+ llm_input)"] --> A["AI 요약 요청<br/>HTTP Request"] --> M["Slack 메시지 생성<br/>Code"]
+    M --> L["AI 요약 기록<br/>Postgres"]
+    M --> S["Slack 전송"]
+```
+
+| 노드 | 설정 | 하는 일 |
+|---|---|---|
+| AI 요약 요청 | HTTP Request, POST `http://analytics_api:8001/v1/anomaly-summaries`, Body = JSON `{{ JSON.stringify($json.llm_input) }}`, Timeout 120초, Settings → On Error = **Continue** | item(캠페인)마다 1번 호출. 응답 `{summary, meta}`가 item이 된다. 실패하면 `{error}` item이 나온다 |
+| Slack 메시지 생성 | Code. `$('미발송 알림 조회').all()`과 `$input.all()`을 **같은 인덱스로** 짝지음 | AI 요약이 있으면 요약·원인 가설·추가 지표·확인 항목 블록을 넣고, 없으면 SQL 문장으로 만든다. 기록용 `ai_record`도 만든다 |
+| AI 요약 기록 | Postgres, `jsonb_to_record($1::jsonb)`로 `ai_record`를 펼쳐 `ops.ai_summaries`에 INSERT | 요약·토큰·비용·보낸 입력을 남긴다 |
+
+- **왜 On Error = Continue인가**: 요약은 알림의 부가 정보다. analytics_api가 죽었다고 알림까지 막으면 안 된다. 이전 노드의 실패를 다음 Code 노드가 `r.error`로 확인해 `sql_template`으로 처리한다.
+- **왜 인덱스로 짝짓나**: HTTP Request 노드의 출력은 요청 결과로 바뀌어서 원래 알림 정보(`alert_ids`, `alerts`)가 사라진다. 노드는 입력 item 순서대로 1개씩 출력하므로(실패해도 1개), `$('미발송 알림 조회').all()[i]`와 `$input.all()[i]`가 같은 캠페인이다.
+- **한 출력에 두 노드 연결**: `Slack 메시지 생성`의 출력이 `AI 요약 기록`과 `Slack 전송` 두 곳으로 간다. 실행 순서 v1에서는 **위쪽(y가 작은) 노드부터** 실행되므로 기록 노드를 위에 두었다. Slack 전송이 실패해 `전송 실패 처리`가 실행을 멈춰도 요약 기록은 이미 남아 있다.
+- **Query Parameters에 JSON 넘기기**: 쉼표가 들어간 JSON 문자열은 `{{ [ JSON.stringify($json.ai_record), $execution.id ] }}`처럼 **배열**로 넘긴다. 쉼표로 구분한 문자열로 넘기면 JSON이 쪼개진다.
+
 ## 3. 워크플로우 등록 방법
 
 ### 방법 A: 스크립트로 import (빠름)

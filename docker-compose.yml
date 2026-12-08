@@ -1,4 +1,4 @@
-# 로컬 실행 환경: postgres + mock_api + n8n
+# 로컬 실행 환경: postgres + mock_api + analytics_api + n8n
 #   docker compose up -d --build     # 기동
 #   docker compose ps                # 상태 (healthy 확인)
 #   docker compose logs -f n8n       # 로그
@@ -56,6 +56,25 @@ services:
       timeout: 3s
       retries: 10
 
+  analytics_api:
+    build: ./services/analytics_api
+    image: marketing-automation/analytics_api:0.1.0
+    restart: unless-stopped
+    environment:
+      # LLM은 두 값이 모두 있을 때만 호출한다. 기본(false/빈 값)이면 규칙 기반 템플릿 요약만 쓴다 (과금 없음)
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-claude-opus-5-5}
+      LLM_EFFORT: ${LLM_EFFORT:-medium}
+    ports:
+      # 호출하면 과금될 수 있는 서비스라 내 PC(127.0.0.1)에서만 열어 둔다
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
   n8n:
     image: n8nio/n8n:3.4.5
     restart: unless-stopped
@@ -98,6 +117,8 @@ services:
       postgres:
         condition: service_healthy
       mock_api:
+        condition: service_healthy
+      analytics_api:
         condition: service_healthy
 
 volumes:

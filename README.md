@@ -39,7 +39,8 @@ flowchart LR
 | 4 | 이상 감지 + Slack 알림 (MVP) | ✅ |
 | 5 | Meta형·자사몰 추가, 페이지네이션, 재시도, 스케줄, Error Workflow | ✅ |
 | 6 | KPI 마트(채널·자사몰), 정합성 검증·격리, 누락과 0 구분 | ✅ |
-| 7~10 | LLM 요약, Sheets, MCP, 확장 | ⬜ |
+| 7 | analytics_api LLM 요약(구조화 출력) + 템플릿 대체, 입력 화이트리스트, 토큰·비용 기록 | ✅ (실제 LLM은 동의 후) |
+| 8~10 | Sheets, MCP, 확장 | ⬜ |
 
 전체 계획: [roadmap.md](docs/roadmap.md)
 
@@ -57,6 +58,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe scripts\n8n_setup.py   # n8n Credential·워크플로우 등록·게시
 ```
 
+> LLM 요약은 기본으로 꺼져 있다. 켜려면 `.env`에 API Key와 `LLM_ENABLED=true`를 넣는다(유료, [llm_summary.md §3](docs/llm_summary.md)).
+
 > `n8n_setup.py`가 WF0(일일 파이프라인)을 게시하므로, n8n 컨테이너가 켜져 있으면 **매일 09:00(KST)에 자동으로 실행**된다(Mock API만 호출). 원하지 않으면 n8n UI에서 WF0을 Unpublish한다.
 
 | 서비스 | 주소 (내 PC에서) |
@@ -66,12 +69,14 @@ python -m venv .venv
 | PostgreSQL | `localhost:5442` / DB `marketing` |
 | Mock Slack 수신함 | http://localhost:8000/mock/slack/messages (WF2 이상 알림, WF9 실패 알림) |
 | Mock 장애 주입 | http://localhost:8000/mock/faults (429·500·503 재현) |
+| analytics_api Swagger | http://localhost:8001/docs (AI 요약. 기본은 LLM 꺼짐 → 템플릿 요약, 과금 없음) |
 
 테스트:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest                            # DB 통합 + n8n E2E (compose 기동 필요)
 cd services\mock_api; ..\..\.venv\Scripts\python.exe -m pytest  # Mock API 단위 테스트
+cd ..\analytics_api; ..\..\.venv\Scripts\python.exe -m pytest  # analytics_api 단위 테스트 (LLM 호출 없음)
 ```
 
 ## 기술 스택
@@ -80,4 +85,4 @@ Python · FastAPI · n8n · PostgreSQL · Docker Compose · Google Sheets API ·
 
 ## 문서
 
-- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [지표 정의](docs/marketing_metrics.md) · [정합성 검증](docs/data_quality.md) · [n8n 가이드](docs/n8n_guide.md) · [이상 감지](docs/anomaly_detection.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)
+- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [지표 정의](docs/marketing_metrics.md) · [정합성 검증](docs/data_quality.md) · [n8n 가이드](docs/n8n_guide.md) · [이상 감지](docs/anomaly_detection.md) · [LLM 요약](docs/llm_summary.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)

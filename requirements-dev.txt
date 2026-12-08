@@ -1,3 +1,4 @@
 # 저장소 전체 개발 도구 (통합 테스트 포함)
 -r services/mock_api/requirements-dev.txt
+-r services/analytics_api/requirements.txt
 psycopg[binary]==3.3.9

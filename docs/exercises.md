@@ -860,3 +860,135 @@ SELECT stat_date, source, status, row_count, zero_spend_campaigns, dq_status
 4. 평소 비율(예: 직전 14일 중앙값)을 기준으로 오늘 비율이 크게 낮고(예: 50% 미만), **자사몰 주문 수는 평소 범위 안**일 때만 "측정 문제 의심"으로 알린다. 자사몰 주문도 함께 줄었다면 실제 성과 하락이다. 다만 전환 지연 때문에 어제 비율은 낮게 나오므로 2~3일 지난 날짜로 평가해야 하고, 이 Mock처럼 일별 변동이 크면 주 단위로 봐야 한다.
 5. 실패 원인에 따라 다르다. `missing_dates`처럼 **오늘 응답의 일부가 빠진** 경우라면 어제 받은 값은 그때 검증을 통과했으므로 믿을 수 있다(전환 지연만큼 덜 성숙했을 뿐). 반면 `cost_reconciliation`처럼 **적재 로직 버그**라면 어제 실행에도 같은 버그가 있었을 수 있다. 그래서 error의 종류에 따라 "최근 N일 재검증"을 다시 돌리는 절차가 필요하다. 지금 구현은 이 구분을 하지 않는다.
 </details>
+
+---
+
+## Phase 7. LLM 요약과 템플릿 대체
+
+> 준비: `docker compose up -d --build --wait`, `docker compose exec postgres sh /ddl/apply_ddl.sh`, `.\.venv\Scripts\python.exe scripts\n8n_setup.py --workflows`
+> 참고 문서: [llm_summary.md](llm_summary.md), [api_specification.md §7](api_specification.md), [n8n_guide.md §2-8](n8n_guide.md)
+> 과제 7-1~7-4는 LLM을 호출하지 않는다(과금 없음). 7-5만 API Key와 비용 동의가 필요하다.
+
+### 과제 7-1. Swagger로 요약 API 직접 호출하기
+**목표**: 요청·응답 구조와 화이트리스트 검증을 손으로 확인한다.
+
+1. 미발송 상태의 요청 본문을 하나 꺼낸다(발송 기록을 트랜잭션 안에서만 지운다).
+   ```sql
+   BEGIN;
+   DELETE FROM ops.notification_log n USING mart.mart_anomaly_alerts a
+    WHERE a.alert_id = n.alert_id AND a.stat_date = '2026-11-10';
+   SELECT llm_input FROM ops.v_pending_slack_alerts WHERE stat_date = '2026-11-10';
+   ROLLBACK;
+   ```
+2. http://localhost:8001/docs 에서 `POST /v1/anomaly-summaries` → **Try it out**에 1번 결과를 붙여 넣고 실행한다.
+3. 본문 최상위에 `"account_id": "1234567890"`을 추가해 다시 실행한다.
+4. `current`에 `"user_id": 1`을 넣어 다시 실행한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 2번: 200. `meta.source = "template"`, `fallback_reason = "disabled"`, `cost_usd = 0`. `summary` 아래 다섯 필드가 모두 채워진다. LLM이 꺼져 있어도 응답 **모양은 LLM일 때와 같다.** 그래서 n8n은 출처를 신경 쓰지 않고 메시지를 만든다.
+- 3번: 422, `"type": "extra_forbidden"`, `"loc": ["body", "account_id"]`. 보낼 필드를 SQL에서 이미 골랐지만(1단계), 누군가 뷰나 n8n을 고쳐 필드를 늘려도 서비스가 다시 막는다(2단계).
+- 4번: 422, `"loc": ["body", "current", "user_id", "[key]"]`. dict의 **키**도 허용 목록(`MetricKey`)으로 제한했다. `dict[str, float]`였다면 통과했을 것이다.
+- 이 서비스가 422를 돌려주면 n8n은 `On Error = Continue`로 넘어가 SQL 문장으로 알림을 보낸다. "데이터를 잘못 보낼 바에는 요약 없이 보낸다"가 기본 동작이다.
+</details>
+
+### 과제 7-2. 무엇이 밖으로 나가는지 감사하기
+**목표**: `ops.ai_summaries`로 "LLM에 무엇을 보냈는가"에 답한다.
+
+```sql
+SELECT summary_id, stat_date, summary_source, fallback_reason, provider,
+       (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(llm_input) k) AS sent_keys,
+       input_tokens, output_tokens, cost_usd
+  FROM ops.ai_summaries ORDER BY summary_id DESC LIMIT 5;
+SELECT * FROM ops.v_llm_usage_daily ORDER BY call_date DESC;
+```
+1. `sent_keys`에 계정 ID, 캠페인 ID가 없는지 확인한다.
+2. `provider`가 NULL인 행의 `llm_input`은 실제로 외부에 나갔는가?
+3. 캠페인명(`campaign_name`)은 보낸다. 보내지 않으면 요약 품질에 어떤 영향이 있을까? 캠페인명에 담당자 이름이나 고객사명이 들어 있다면?
+
+<details>
+<summary>정답·해설</summary>
+
+- 1번: `alerts, baseline, baseline_period, campaign_name, changes, channel_type, current, source, stat_date` 9개. ID는 요약에 필요 없어서 뺐다. Slack 메시지의 `alert_id` 표시는 n8n이 DB 값으로 붙인다.
+- 2번: 나가지 않았다. `provider`는 analytics_api가 Anthropic에 요청을 **보낸 경우에만** 채운다. LLM 꺼짐·Key 없음이면 서비스 안에서 템플릿으로 끝난다. 그래서 이 표는 "보낼 예정이었던 본문"과 "실제로 보낸 본문"을 모두 담고, `provider`로 구분한다.
+- 3번: 캠페인명이 없으면 모델이 "브랜드 검색인지, 일반 키워드인지, 리타깃팅인지"를 몰라 가설이 일반론이 된다(예: 브랜드 키워드는 경쟁사 입찰로 CPC가 오르는 경우가 많다). 대신 캠페인명은 사람이 자유롭게 입력하는 값이라 개인정보·고객사명이 섞일 수 있다. 대응은 두 가지다. (1) 명명 규칙으로 금지하고, (2) 보내기 전에 정규식으로 이메일·전화번호 패턴을 가리거나, 캠페인 유형 코드만 보낸다. 지금은 (1)만 운영 규칙으로 두었다.
+</details>
+
+### 과제 7-3. analytics_api가 죽어도 알림은 나가는가
+**목표**: 대체 경로 2단계(n8n 쪽)를 직접 일으켜 본다.
+
+1. 11/10 알림을 다시 '미발송'으로 만든다(이번에는 실제로 지운다. 다음 발송 때 다시 기록된다).
+   ```sql
+   DELETE FROM ops.notification_log n USING mart.mart_anomaly_alerts a
+    WHERE a.alert_id = n.alert_id AND a.stat_date = '2026-11-10';
+   ```
+2. `docker compose stop analytics_api`
+3. n8n UI에서 **WF2**를 열고 `실행 파라미터`의 `run_date_override`를 `2026-11-10`으로 바꿔 실행한다(저장하지 않아도 된다).
+4. `AI 요약 요청` 노드 출력과 Mock Slack 수신함(http://localhost:8000/mock/slack/messages)의 마지막 메시지를 확인한다.
+5. `docker compose start analytics_api`로 되살린다.
+
+<details>
+<summary>정답·해설</summary>
+
+- `AI 요약 요청` 출력은 `{"error": {"message": "getaddrinfo ENOTFOUND analytics_api", ...}}` 오류 item 1개다(컨테이너가 멈추면 Compose 네트워크의 DNS에서 이름이 사라진다. 컨테이너는 있는데 프로세스만 죽었다면 `ECONNREFUSED`가 나온다). `On Error = Continue`라 실행은 실패하지 않고 다음 노드로 넘어간다.
+- Slack 메시지는 정상 발송된다. 요약 블록에는 SQL 문장(`…광고비가 직전 7일 일평균 대비 90% 증가했습니다…`)이, 바닥글에는 `규칙 기반 템플릿 요약 (analytics_api 응답 없음)`이 표시된다. 원인 가설·추가 지표 블록은 없다.
+- `ops.ai_summaries`에는 `summary_source = 'sql_template'`, `summary = NULL`, `fallback_reason = 'analytics_api_error: …'`로 남는다. 장애가 며칠 이어졌는지 이 표로 셀 수 있다.
+- 같은 상황을 자동 테스트는 컨테이너를 멈추지 않고 재현한다. 사본 워크플로우의 URL을 없는 포트로 바꾼다([tests/test_wf2_ai_fallback_e2e.py](../tests/test_wf2_ai_fallback_e2e.py)). 다른 테스트와 공유하는 컨테이너를 멈추면 병렬 실행이나 다른 사람의 작업을 깨기 때문이다.
+</details>
+
+### 과제 7-4. 구조화 출력의 스키마 읽기
+**목표**: 모델에게 실제로 건네는 출력 형식을 확인하고, 스키마가 보장하는 것과 보장하지 않는 것을 구분한다.
+
+```powershell
+cd services\analytics_api
+..\..\.venv\Scripts\python.exe -c "import json, anthropic; from app.schemas import AnomalySummary; print(json.dumps(anthropic.transform_schema(AnomalySummary), ensure_ascii=False, indent=1))"
+```
+1. 모든 객체에 붙은 `additionalProperties: false`와 `required`는 무엇을 보장하는가?
+2. 스키마가 보장하지 **않는** 것 세 가지를 꼽고, 이 프로젝트가 각각을 어떻게 다루는지 [llm.py](../services/analytics_api/app/llm.py)에서 찾는다.
+
+<details>
+<summary>정답·해설</summary>
+
+1. 응답에 다섯 필드가 반드시 있고, 다른 필드는 없다. 가설 객체도 `hypothesis`, `evidence`, `confidence` 세 개만 있다. `confidence`는 `enum`이라 `"low"`, `"medium"`, `"high"` 외의 값이 나올 수 없다. 그래서 n8n Code 노드가 `h.confidence`를 바로 한국어로 바꿔도 안전하다.
+2. 보장하지 않는 것:
+   - **완성 여부**: `max_tokens`에 걸리면 JSON이 중간에 끊긴다. 거절(`refusal`)이면 JSON이 아예 없을 수 있다. → `stop_reason`을 먼저 확인하고 `max_tokens`/`refusal`이면 템플릿으로 대체한다.
+   - **개수**: 배열 길이 제약은 강제되지 않는다. → `_trim()`에서 가설 3, 확인 항목 5로 자른다.
+   - **내용의 사실성**: 스키마는 형식만 본다. "CPC +76%"를 "+67%"로 잘못 옮겨도 통과한다. → 프롬프트에 "입력 숫자만 사용"을 두고, Slack의 숫자 줄은 LLM이 아니라 **SQL 값**으로 그린다. LLM 문장은 그 아래의 해석이다. 더 엄격히 하려면 요약에 나온 숫자를 입력 숫자와 대조하는 검사를 넣을 수 있다(생각해 볼 질문 7-6).
+</details>
+
+### 과제 7-5. (선택, **비용 동의 후**) 실제 LLM 요약 1회
+**목표**: 템플릿과 LLM 요약을 같은 알림으로 비교하고, 실제 토큰·비용을 확인한다.
+
+> 비용: `claude-opus-5-5`, effort `medium` 기준 1회 약 $0.04~0.07(약 60~100원). 11/10 시나리오는 알림 캠페인 1개라 1회만 호출된다.
+
+1. [llm_summary.md §3](llm_summary.md)대로 `.env`에 Key와 `LLM_ENABLED=true`를 넣고 `docker compose up -d analytics_api`.
+2. 과제 7-3의 1번 SQL로 11/10 알림을 미발송으로 되돌리고, WF2를 `run_date_override = 2026-11-10`으로 실행한다.
+3. 새 Slack 메시지와 바로 전 템플릿 메시지를 비교한다.
+4. `SELECT summary_source, model, input_tokens, output_tokens, cost_usd, latency_ms, summary FROM ops.ai_summaries ORDER BY summary_id DESC LIMIT 1;`
+5. 끝나면 `LLM_ENABLED=false`로 되돌리고 `docker compose up -d analytics_api`. **WF0이 게시되어 있으면 켜 둔 동안 매일 09:00 알림마다 호출된다.**
+
+<details>
+<summary>해설 (결과는 호출마다 조금씩 다르다)</summary>
+
+- 기대하는 차이: 템플릿 가설은 지표별 "흔한 원인"을 그대로 적는다(확신도 항상 낮음). LLM 가설은 **함께 움직인 지표를 엮어서** 설명해야 한다. 예: "클릭은 +8%인데 CPC가 +76% → 트래픽이 늘어서가 아니라 단가가 올라 광고비가 늘었다 → 입찰가·입찰 전략 변경 또는 경쟁 심화 가능성". 전환이 거의 그대로(-1%)라 CPA가 거의 두 배가 된 점도 짚어야 한다. 이런 연결을 못 하면 LLM을 쓸 이유가 약하다.
+- 확인할 것: (1) 요약의 숫자가 입력과 같은가, (2) 가설이 "~일 수 있습니다"처럼 추정으로 쓰였는가, (3) `metrics_to_check`에 입력에 **없는** 데이터(경매 통계, 입찰 변경 이력)가 나오는가.
+- 토큰: 출력 토큰에는 사고 토큰이 포함된다. JSON 길이에 비해 출력 토큰이 많다면 그 차이가 사고에 쓴 양이다. `LLM_EFFORT=low`로 바꿔 한 번 더 돌려 비용과 품질을 비교해 볼 수 있다(2회째 과금).
+</details>
+
+### 생각해 볼 질문 7-6
+1. Slack 전송이 실패해 다음 실행에서 같은 알림을 다시 보내면, 요약도 다시 만들어 다시 과금된다. `input_hash`로 캐시하려면 어디에(analytics_api? SQL?) 어떻게 넣을까? 캐시하면 안 되는 경우는?
+2. 모델이 요약에 입력에 없는 숫자를 썼는지 자동으로 검사하려면 어떻게 할까? 검사에 걸리면 어떻게 처리할까?
+3. analytics_api에는 인증이 없다. 지금은 왜 괜찮고, 어떤 조건이 되면 인증이 필요할까? 넣는다면 무엇으로?
+4. 하루 알림이 300건으로 늘었다. 비용·지연·한도(429) 관점에서 무엇을 바꾸겠는가?
+5. 같은 알림에 대해 LLM 요약이 매번 조금씩 다르게 나온다. 마케터가 "어제 본 메시지와 원인 설명이 다르다"고 문의하면 어떻게 답할 수 있을까?
+
+<details>
+<summary>정답·해설</summary>
+
+1. SQL 쪽이 단순하다. `ops.v_pending_slack_alerts`에서 `md5(llm_input::text)`를 계산하고, `ops.ai_summaries`에 같은 해시·같은 `prompt_version`·`summary_source = 'llm'` 행이 있으면 그 `summary`를 함께 내려준다. n8n은 캐시가 있으면 HTTP 호출을 건너뛴다(IF 노드 또는 analytics_api에 `cached_summary`를 넘겨 서비스가 판단). analytics_api 안에 메모리 캐시를 두면 컨테이너 재시작 때 사라지고, 서비스가 DB를 몰라야 한다는 지금 구조와도 맞지 않는다. 캐시하면 안 되는 경우: 프롬프트나 모델을 바꾼 직후(그래서 `prompt_version`을 키에 넣는다), 템플릿 요약(이건 다시 만들어도 공짜다), 재수집으로 숫자가 바뀐 경우(해시가 달라지므로 자동으로 새로 만든다).
+2. 요약 문자열에서 숫자 토큰(`90%`, `737,637원`)을 정규식으로 뽑고, 입력 숫자를 같은 표기 규칙(원, %, 반올림)으로 만든 집합과 비교한다. 입력에 없는 숫자가 있으면 `invalid_output`처럼 다루어 템플릿으로 대체하거나, 메시지에 "AI 요약의 수치는 검증되지 않았습니다"를 붙인다. 완벽하지 않다(“두 배”처럼 글로 쓴 수, 계산된 차이). 그래서 근본 대책은 **숫자는 SQL이 그리고 LLM은 문장만** 쓰게 하는 지금 구조다.
+3. 지금은 포트가 `127.0.0.1`에만 열려 있고, Compose 네트워크 안에서는 n8n만 호출한다. 이 PC에 접근할 수 있는 사람만 부를 수 있다. 서버에 배포하거나 다른 서비스가 같은 네트워크에 들어오면 누구나 호출해 **비용을 쓰게** 할 수 있으므로 인증이 필요하다. Mock API처럼 `X-API-Key` 헤더(n8n Header Auth Credential)가 가장 단순하다. 여러 호출자가 생기면 호출자별 키와 호출 한도(rate limit)를 둔다.
+4. (1) 캠페인 단위 요약 대신 **하루 1회 묶음 요약**(상위 N건 + 나머지는 템플릿)으로 호출 수 자체를 줄인다. (2) 즉시성이 필요 없다면 Message Batches API(50% 할인, 비동기)를 쓴다. (3) 시스템 프롬프트가 길어지면 프롬프트 캐싱을 쓴다. (4) n8n HTTP 노드의 배치 옵션으로 동시 요청 수를 제한해 429를 줄인다. (5) 더 저렴한 모델이나 낮은 effort는 실제 알림 표본으로 품질을 비교한 뒤 정한다.
+5. `ops.ai_summaries`에 그날 보낸 요약이 `summary_id`·`input_hash`·`model`·`prompt_version`과 함께 남아 있으므로 "어제 보낸 메시지"를 그대로 찾아 보여 줄 수 있다. 입력 해시가 다르면 재수집으로 숫자가 바뀐 것이고, 같다면 모델의 표현 차이다. 그래서 가설은 "검증 전 추정"으로 표시하고, 판단의 근거는 항상 위쪽의 **SQL 숫자 줄**이라고 안내한다. 재현성이 더 중요하다면 같은 알림은 캐시(질문 1)로 한 번만 만든다.
+</details>
