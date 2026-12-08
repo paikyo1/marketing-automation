@@ -16,6 +16,8 @@ erDiagram
     DIM_CAMPAIGNS ||--o{ MART_ANOMALY_ALERTS : "source, account_id, campaign_id"
     ANOMALY_RULES ||--o{ MART_ANOMALY_ALERTS : "metric"
     MART_ANOMALY_ALERTS ||--o{ NOTIFICATION_LOG : "alert_id"
+    PIPELINE_RUNS ||--o{ QUARANTINE_RECORDS : "run_id"
+    PIPELINE_RUNS ||--o{ DATA_QUALITY_RESULTS : "run_id"
 
     PIPELINE_RUNS {
         bigint run_id PK
@@ -27,7 +29,23 @@ erDiagram
         text status "running/success/failed"
         int rows_fetched
         int rows_loaded
+        int rows_quarantined
+        text dq_status "pass/warn/fail"
         text error_message
+    }
+    QUARANTINE_RECORDS {
+        bigint quarantine_id PK
+        bigint run_id FK
+        text record_key "UK(run_id, record_key, rule)"
+        text rule
+        jsonb record
+    }
+    DATA_QUALITY_RESULTS {
+        bigint result_id PK
+        bigint run_id FK
+        text check_name "UK(run_id, check_name)"
+        text severity "error/warn"
+        boolean passed
     }
     RAW_GOOGLE_ADS {
         bigint raw_id PK
@@ -115,6 +133,11 @@ erDiagram
 | `mart.mart_anomaly_alerts` | 감지된 이상 (지표 단위) | 일 × 캠페인 × 지표 | PK `alert_id`, UK `(stat_date, source, account_id, campaign_id, metric)` | UPSERT. 재평가에서 빠지면 `cleared` |
 | `ops.notification_log` | 발송 성공 기록 (중복 발송 방지) | 알림 × 채널 | PK `notification_id`, UK `(alert_id, channel)` | `ON CONFLICT DO NOTHING` |
 | `ops.v_pending_slack_alerts` (VIEW) | Slack 미발송 open 알림 | 일 × 캠페인 (지표를 묶음) | - | 발송 기록이 생기면 자동으로 빠짐 |
+| `ops.quarantine_records` | 규칙 위반으로 core에 넣지 않은 행 (Phase 6) | run × 행 × 위반 규칙 | PK `quarantine_id`, UK `(run_id, record_key, rule)` | `ON CONFLICT DO NOTHING` |
+| `ops.data_quality_results` | 실행별 정합성 검사 결과 (Phase 6) | run × 검사 | PK `result_id`, UK `(run_id, check_name)` | 같은 run 재검사 시 지우고 다시 씀 |
+| `mart.mart_daily_channel_kpi` (VIEW) | 채널 일별 KPI. 매체 기여 매출과 자사몰 실매출을 나란히 (Phase 6) | 일 × 채널 | - | 뷰 |
+| `mart.mart_daily_store_kpi` (VIEW) | 자사몰 일별 KPI (주문·순매출·AOV·환불률) (Phase 6) | 일 | - | 뷰 |
+| `mart.mart_pipeline_daily_status` (VIEW) | 날짜별 수집 상태. 누락과 실제 0 구분 (Phase 6) | 일 × 소스 | - | 뷰 |
 
 ## 적재 함수
 
@@ -135,6 +158,13 @@ n8n WF1(Google·Meta·자사몰)의 `core 표준화` 노드가 호출한다. 테
 | `mart.fmt_metric(metric, value)` / `mart.fmt_change(rate)` | 숫자 → 문자열 | 지표별 표기(원, %, 배수)와 `+90%` 형식. 요약 문장과 Slack 메시지가 같은 표기를 쓰게 한다 |
 
 n8n WF2가 호출한다. 규칙과 판정 방식: [anomaly_detection.md](anomaly_detection.md). 테스트: [tests/test_detect_anomalies.py](../tests/test_detect_anomalies.py)
+
+| 함수 (Phase 6) | 입력 → 출력 | 하는 일 |
+|---|---|---|
+| `core.quarantine_invalid_ad_rows(run_id, source)` / `core.quarantine_invalid_orders(run_id)` | 적재 함수의 임시 테이블 → `ops.quarantine_records` | 규칙 위반 행을 기록하고 임시 테이블에서 지운다. 세 적재 함수가 dim/fact 반영 직전에 호출하며, 적재 함수 반환값에 `rows_quarantined`가 추가됐다 |
+| `ops.run_quality_checks(run_id)` | raw·core·격리 기록 → `ops.data_quality_results`, `pipeline_runs.dq_status` | 행 수·금액 대사, 중복, 날짜 누락·공백, 갱신 안 된 행 검사. 검사마다 1행 반환 |
+
+규칙·검사 목록과 처리 흐름: [data_quality.md](data_quality.md). 지표 정의: [marketing_metrics.md](marketing_metrics.md)
 
 ## 설계 메모
 

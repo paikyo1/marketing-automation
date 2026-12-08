@@ -7,14 +7,18 @@
 --   - order_id 기준 UPSERT: 재수집 때 환불로 바뀐 상태·환불 시각이 반영된다
 --   - 오프셋 페이지네이션은 조회 중 데이터가 바뀌면 페이지 경계에서 같은 주문이 두 번 올 수 있다
 --     → DISTINCT ON(order_id)로 1행만 남긴다 (뒤 페이지 우선)
-CREATE OR REPLACE FUNCTION core.load_store_orders(p_run_id bigint)
-RETURNS TABLE (rows_in_payload integer, orders_upserted integer, duplicate_rows integer)
+-- 반환 컬럼을 바꾸면 CREATE OR REPLACE가 거부하므로 먼저 지운다
+DROP FUNCTION IF EXISTS core.load_store_orders(bigint);
+CREATE FUNCTION core.load_store_orders(p_run_id bigint)
+RETURNS TABLE (rows_in_payload integer, orders_upserted integer, duplicate_rows integer,
+               rows_quarantined integer)
 LANGUAGE plpgsql
 AS $$
 DECLARE
     v_rows   integer;
     v_orders integer;
     v_stg    integer;
+    v_quar   integer;
 BEGIN
     SELECT coalesce(sum(jsonb_array_length(s.payload -> 'orders')), 0)
       INTO v_rows
@@ -43,6 +47,9 @@ BEGIN
      WHERE s.run_id = p_run_id
      ORDER BY o ->> 'order_id', s.page_no DESC;
     GET DIAGNOSTICS v_stg = ROW_COUNT;
+
+    -- 규칙 위반 주문은 격리하고 임시 테이블에서 뺀다 (Phase 6)
+    v_quar := core.quarantine_invalid_orders(p_run_id);
 
     INSERT INTO core.fact_orders AS f
            (order_id, order_date, ordered_at, status, refunded_at, product_id, product_name,
@@ -75,7 +82,7 @@ BEGIN
            updated_at      = now();
     GET DIAGNOSTICS v_orders = ROW_COUNT;
 
-    RETURN QUERY SELECT v_rows, v_orders, v_rows - v_stg;
+    RETURN QUERY SELECT v_rows, v_orders, v_rows - v_stg, v_quar;
 END;
 $$;
 

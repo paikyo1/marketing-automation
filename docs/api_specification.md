@@ -274,6 +274,16 @@ Meta형 캠페인 (생성 방식은 같고 시드에 `meta_ads`가 들어간다)
 
 S1(프로모션)은 Meta 캠페인과 자사몰 주문에도 적용된다.
 
+### 데이터 결함 시나리오 (Phase 6)
+
+성과 변화가 아니라 **응답 값 자체가 틀린** 경우다. 정합성 검증·격리의 정답지로 쓴다. 생성기 값은 그대로 두고 응답을 만들 때만 덮어쓴다.
+
+| ID | 날짜 | 대상 | 내용 | 기대 결과 |
+|---|---|---|---|---|
+| S7 | 11/12 | Meta 브랜드_도달 | 클릭 = 노출 × 1.2 (매체 집계 버그 가정). `actions`의 `link_click`은 원래 값이라 응답 안에서도 모순 | 그 행만 `clicks_gt_impressions`로 격리, 나머지 적재, 검증 결과 warn |
+
+`GET /mock/scenarios`의 `data_defects`에도 나온다.
+
 정답지는 `GET /mock/scenarios`로도 확인할 수 있다. Phase 4 규칙으로 실제 감지한 결과는 [anomaly_detection.md §4](anomaly_detection.md)에 있다(S2는 광고비만, S3는 첫날만).
 
 ## 6. Mock Slack 수신기 (Phase 4)

@@ -14,6 +14,7 @@ for f in "$DDL_DIR"/schemas.sql \
          "$DDL_DIR"/raw/*.sql \
          "$DDL_DIR"/core/*.sql \
          "$DDL_DIR"/marts/*.sql \
+         "$DDL_DIR"/validation/*.sql \
          "$DDL_DIR"/grants.sql; do
   [ -f "$f" ] || continue
   echo "apply: ${f#"$DDL_DIR"/}"

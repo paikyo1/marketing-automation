@@ -290,6 +290,34 @@ flowchart LR
 - **Error Workflow도 게시돼 있어야 실행된다.** 수동 실행(편집기의 Execute)에서 난 실패에는 실행되지 않는다. 스케줄·하위 워크플로우·CLI 실행의 실패에는 실행된다.
 - Error Workflow는 실패한 실행이 끝난 뒤 **따로(비동기로)** 실행된다. 그래서 E2E 테스트는 WF0 실행 후 `failed` 행이 생길 때까지 잠깐 기다린다.
 
+## 2-7. 품질 검증과 분기 (Phase 6)
+
+WF1 3개 모두 `core 표준화` 뒤에 노드 두 개가 붙었다.
+
+```mermaid
+flowchart LR
+    C["core 표준화<br/>(격리 포함)"] --> Q["품질 검증<br/>Postgres"] --> J["품질 판정<br/>Code"] --> D["실행 기록 완료"]
+    J -. "throw (error)" .-> W["WF9 Error Workflow"]
+```
+
+| 노드 | 설정 | 하는 일 |
+|---|---|---|
+| 품질 검증 | Postgres, `SELECT * FROM ops.run_quality_checks($1::bigint);`, Query Parameters `{{ [ $('응답 검증').first().json.run_id ] }}`, Settings → **Execute Once** | 검사 결과를 DB에 쓰고, 검사마다 1 item(`check_name`, `severity`, `passed`, `expected`, `actual`, `details`)을 낸다 |
+| 품질 판정 | Code, Run Once for All Items | `severity = 'error'`이고 `passed = false`인 item이 있으면 `throw new Error(...)`. 없으면 `{dq_status, warnings}` 1 item |
+| 실행 기록 완료 | 적재 행 수를 `$('core 표준화').first().json.facts_upserted`에서 읽도록 변경 | 바로 앞 노드가 `core 표준화`에서 `품질 판정`으로 바뀌었기 때문에 `$json`이 아니라 노드 이름으로 참조한다 |
+
+**왜 IF 노드가 아니라 throw인가**: IF 노드로 나누면 실패 쪽 가지에 "실행 기록 실패 처리 → 알림"을 다시 만들어야 한다. throw하면 워크플로우가 실패로 끝나고, Settings에 지정한 Error Workflow(WF9)가 이미 그 일을 한다. 수집 실패와 검증 실패가 **같은 기록·같은 알림 형식**을 쓰게 되는 것이 장점이다. WF9 메시지의 "실패 노드"가 `품질 판정`이면 검증 실패다.
+
+**n8n 노드는 따로 커밋된다**: `core 표준화`가 끝난 시점에 core에는 이미 값이 들어가 있다. 검증이 실패해도 되돌리지 않는다. 대신 그날은 `mart.mart_pipeline_daily_status`에서 `failed`로 분류되어 이상 감지가 보류된다([data_quality.md](data_quality.md)).
+
+### WF0의 품질 경고
+
+`실행 결과 → 품질 경고 조회 → 품질 경고 메시지 → Slack 품질 경고`
+
+- 품질 경고 조회(Postgres): 이번 기준일의 소스별 마지막 성공 실행에서 실패한 검사(warn)만 조회한다. 없으면 **item 0개**라 뒤 노드가 실행되지 않는다(Phase 4의 "빈 배열로 종료" 방식).
+- 경고는 소스별로 보내지 않고 WF0 끝에서 한 메시지로 모은다. 사람이 하루에 받는 메시지 수를 줄이기 위해서다.
+- 실패(error)는 여기 나오지 않는다. 이미 WF9가 알렸기 때문이다.
+
 ## 3. 워크플로우 등록 방법
 
 ### 방법 A: 스크립트로 import (빠름)
