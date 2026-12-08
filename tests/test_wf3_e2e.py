@@ -4,7 +4,10 @@
 - 시트 4종이 analytics_api를 거쳐 output/reports/*.csv에 저장된다 (Google Sheets가 꺼진 기본 상태)
 - 같은 기준일로 다시 실행해도 행이 늘지 않는다 (row_key 기준 덮어쓰기 = Sheets의 Append or Update와 같은 규칙)
 - CSV 내용이 SQL(mart.report_sheets)과 같다
-- GOOGLE_SHEETS_ENABLED가 꺼져 있으면 Sheets 노드는 실행되지 않는다 (외부 전송 없음)
+- Sheets 분기가 꺼져 있으면 Sheets 노드는 실행되지 않는다
+
+테스트 사본은 .env의 GOOGLE_SHEETS_ENABLED와 상관없이 'Sheets 사용?' 조건을 false로 고정한다
+→ pytest가 실제 Google 시트로 데이터를 보내지 않는다. (실제 Sheets 확인은 docs/sheets_report.md §3-4대로 수동)
 
 CSV는 실제 리포트 폴더(output/reports, 커밋 안 됨)에 쓴다. 구간 밖 날짜의 행은 건드리지 않는다.
 """
@@ -14,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ENV, connect
+from conftest import connect
 from n8n_cli import execute, import_copy, n8n_running, node_output, run_data
 
 TEST_WF_ID = "WF3E2ETest000001"
@@ -40,11 +43,16 @@ def expected():
     return {sheet: {"columns": cols, "count": n, "rows": data} for sheet, cols, n, data in rows}
 
 
+def disable_sheets(wf: dict) -> None:
+    node = next(n for n in wf["nodes"] if n["name"] == "Sheets 사용?")
+    node["parameters"]["conditions"]["conditions"][0]["leftValue"] = "={{ false }}"
+
+
 @pytest.fixture(scope="module")
 def two_runs():
     if not n8n_running():
         pytest.skip("n8n 컨테이너가 실행 중이 아닙니다")
-    import_copy("wf3_report_sync.json", TEST_WF_ID, RUN_DATE)
+    import_copy("wf3_report_sync.json", TEST_WF_ID, RUN_DATE, patch=disable_sheets)
     first = execute(TEST_WF_ID)
     files_after_first = {s: read_csv(s) for s in FILES}
     second = execute(TEST_WF_ID)
@@ -98,8 +106,6 @@ def test_daily_summary_keeps_media_and_store_revenue_apart(expected):
     assert row["anomaly_count"] >= 1                                                # S2 일반키워드_검색 광고비 급등
 
 
-@pytest.mark.skipif((ENV.get("GOOGLE_SHEETS_ENABLED") or "false").lower() == "true",
-                    reason="Google Sheets가 켜져 있으면 외부 전송이 일어나므로 이 확인을 건너뛴다")
 def test_sheets_nodes_not_run_when_disabled(two_runs):
     first, _, _ = two_runs
     ran = run_data(first)
