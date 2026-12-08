@@ -1,0 +1,380 @@
+{
+  "id": "WF1IngestGAds001",
+  "name": "WF1 수집·적재 (Google Ads)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "12853db2-a986-53d5-bafe-b7aacbd584fb",
+      "name": "수동 실행",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "p1",
+              "name": "run_date_override",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "p2",
+              "name": "window_days",
+              "value": 7,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "12854f70-9d9d-5cb8-9fad-4bcb670953d8",
+      "name": "실행 파라미터",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "재처리할 날짜를 run_date_override에 입력 (비우면 어제)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "run_date",
+              "type": "string",
+              "value": "={{ $json.run_date_override || $today.minus({ days: 1 }).toISODate() }}"
+            },
+            {
+              "id": "d2",
+              "name": "window_start",
+              "type": "string",
+              "value": "={{ DateTime.fromISO($json.run_date_override || $today.minus({ days: 1 }).toISODate()).minus({ days: $json.window_days - 1 }).toISODate() }}"
+            },
+            {
+              "id": "d3",
+              "name": "window_end",
+              "type": "string",
+              "value": "={{ $json.run_date_override || $today.minus({ days: 1 }).toISODate() }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "75d17edb-efc7-5cba-b7b8-5d90fba78eda",
+      "name": "기준일 계산",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "run_date와 재수집 구간 [run_date-6, run_date]",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ops.pipeline_runs\n  (workflow, source, run_date, window_start, window_end, status, n8n_execution_id)\nVALUES ('wf1_ingest', 'google_ads', $1::date, $2::date, $3::date, 'running', $4)\nRETURNING run_id, run_date::text AS run_date, window_start::text AS window_start, window_end::text AS window_end;",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_date, $json.window_start, $json.window_end, $execution.id ] }}"
+        }
+      },
+      "id": "5c45f4c1-9ab1-5140-869b-9b1f9ccae8e5",
+      "name": "실행 기록 시작",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "ops.pipeline_runs에 running 기록",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://mock_api:8000/api/google-ads/campaigns",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "date_from",
+              "value": "={{ $json.window_start }}"
+            },
+            {
+              "name": "date_to",
+              "value": "={{ $json.window_end }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "4bad1ff7-5794-521b-aca6-faa29e5846c1",
+      "name": "Google Ads 조회",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mockApiKey000001",
+          "name": "Mock API Key"
+        }
+      },
+      "notes": "GET mock_api:8000 (X-API-Key 헤더)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Google Ads 응답(HTTP 노드 결과 1개 item)이 기대한 구조인지 확인한다.\n// 문제가 있으면 throw → 워크플로우가 여기서 실패하고 raw에는 아무것도 적재되지 않는다.\n// 숫자·단위 변환 같은 '표준화'는 하지 않는다: raw에는 원본 그대로 넣고 표준화는 SQL이 맡는다.\nconst run = $('실행 기록 시작').first().json;\nconst body = $input.first().json;\nconst rows = Array.isArray(body.results) ? body.results : null;\nconst errors = [];\n\nif (!rows) errors.push('results 배열이 없습니다');\nif (rows && String(rows.length) !== String(body.totalResultsCount)) {\n  errors.push(`행 수 불일치: results=${rows.length}, totalResultsCount=${body.totalResultsCount}`);\n}\n\nconst isIntString = (v) => typeof v === 'string' && /^\\d+$/.test(v);\n(rows ?? []).forEach((r, i) => {\n  const at = `results[${i}]`;\n  const d = r?.segments?.date;\n  if (!r?.customer?.id || !r?.campaign?.id) errors.push(`${at}: customer.id 또는 campaign.id 누락`);\n  if (!d || d < run.window_start || d > run.window_end) errors.push(`${at}: 날짜 ${d}가 요청 구간 밖`);\n  for (const k of ['impressions', 'clicks', 'costMicros']) {\n    if (!isIntString(r?.metrics?.[k])) errors.push(`${at}: metrics.${k} 형식 오류 (${r?.metrics?.[k]})`);\n  }\n  for (const k of ['conversions', 'conversionsValue']) {\n    if (typeof r?.metrics?.[k] !== 'number') errors.push(`${at}: metrics.${k} 형식 오류`);\n  }\n});\n\nif (errors.length) {\n  throw new Error(`응답 검증 실패 (${errors.length}건): ${errors.slice(0, 5).join(' | ')}`);\n}\n\nreturn [{\n  json: {\n    run_id: run.run_id,\n    request_params: { date_from: run.window_start, date_to: run.window_end },\n    payload: body,\n    rows_fetched: rows.length,\n  },\n}];\n"
+      },
+      "id": "ade07a6f-4e57-536d-8afc-4172b07224de",
+      "name": "응답 검증",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "notes": "구조·타입·날짜 구간 검증",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO raw.raw_google_ads (run_id, page_no, request_params, payload)\nVALUES ($1::bigint, 1, $2::jsonb, $3::jsonb)\nRETURNING raw_id, run_id;",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_id, JSON.stringify($json.request_params), JSON.stringify($json.payload) ] }}"
+        }
+      },
+      "id": "7a05ebe4-3d44-5af9-99e0-1ef3fcf3adfb",
+      "name": "raw 적재",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1320,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "응답 원본을 jsonb로 보존",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM core.load_google_ads($1::bigint);",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_id ] }}"
+        }
+      },
+      "id": "ed640372-862a-5275-8ebd-55e7d371342b",
+      "name": "core 표준화",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "SQL 함수: 평탄화·캐스팅·UPSERT",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE ops.pipeline_runs\n   SET status = 'success', rows_fetched = $2, rows_loaded = $3, finished_at = now()\n WHERE run_id = $1::bigint\nRETURNING run_id, status, rows_fetched, rows_loaded, run_date::text AS run_date;",
+        "options": {
+          "queryReplacement": "={{ [ $('응답 검증').first().json.run_id, $('응답 검증').first().json.rows_fetched, $json.facts_upserted ] }}"
+        }
+      },
+      "id": "9ec9ca58-a52f-5bf1-8ce3-77554c5cca0d",
+      "name": "실행 기록 완료",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1760,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "status = success",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT stat_date::text AS stat_date, campaign_name, cost, clicks, conversions,\n       round(ctr * 100, 2) AS ctr_pct, round(cpc) AS cpc, round(roas, 2) AS roas\n  FROM mart.mart_daily_campaign_kpi\n WHERE source = 'google_ads' AND stat_date = $1::date\n ORDER BY cost DESC;",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_date ] }}"
+        }
+      },
+      "id": "2e3f7f0b-e677-58a5-9500-fb324bc4cb98",
+      "name": "mart 확인",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1980,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "기준일 캠페인 KPI 미리보기",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "수동 실행": {
+      "main": [
+        [
+          {
+            "node": "실행 파라미터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 파라미터": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "기준일 계산": {
+      "main": [
+        [
+          {
+            "node": "실행 기록 시작",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 기록 시작": {
+      "main": [
+        [
+          {
+            "node": "Google Ads 조회",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Ads 조회": {
+      "main": [
+        [
+          {
+            "node": "응답 검증",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "응답 검증": {
+      "main": [
+        [
+          {
+            "node": "raw 적재",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "raw 적재": {
+      "main": [
+        [
+          {
+            "node": "core 표준화",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "core 표준화": {
+      "main": [
+        [
+          {
+            "node": "실행 기록 완료",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 기록 완료": {
+      "main": [
+        [
+          {
+            "node": "mart 확인",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

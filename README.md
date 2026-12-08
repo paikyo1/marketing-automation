@@ -35,7 +35,7 @@ flowchart LR
 | 0 | 저장소, 설계, 요구사항 정의 | ✅ |
 | 1 | Mock API (Google Ads형) | ✅ |
 | 2 | Docker Compose + DB 스키마 | ✅ |
-| 3 | n8n 수집·적재 워크플로우 | ⬜ |
+| 3 | n8n 수집·적재 워크플로우 | ✅ |
 | 4 | 이상 감지 + Slack 알림 (MVP) | ⬜ |
 | 5~10 | 매체 확장, 오류 처리, 정합성, LLM, Sheets, MCP | ⬜ |
 
@@ -50,6 +50,9 @@ git clone https://github.com/paikyo1/marketing-automation.git
 cd marketing-automation
 Copy-Item .env.example .env        # change-me 값을 모두 임의 문자열로 바꾼다
 docker compose up -d --build --wait
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe scripts\n8n_setup.py   # n8n Credential·워크플로우 등록
 ```
 
 | 서비스 | 주소 (내 PC에서) |
@@ -61,9 +64,7 @@ docker compose up -d --build --wait
 테스트:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest                            # DB 통합 테스트 (compose 기동 필요)
+.\.venv\Scripts\python.exe -m pytest                            # DB 통합 + n8n E2E (compose 기동 필요)
 cd services\mock_api; ..\..\.venv\Scripts\python.exe -m pytest  # Mock API 단위 테스트
 ```
 
@@ -73,4 +74,4 @@ Python · FastAPI · n8n · PostgreSQL · Docker Compose · Google Sheets API ·
 
 ## 문서
 
-- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)
+- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [n8n 가이드](docs/n8n_guide.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)

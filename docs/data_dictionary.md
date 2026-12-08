@@ -74,6 +74,14 @@ erDiagram
 | `core.fact_ad_performance` | 매체 간 표준화된 일별 성과 | 일 × 매체 × 계정 × 캠페인 | PK `(source, account_id, campaign_id, stat_date)` | UPSERT. 재수집 시 최신 값으로 덮어씀 |
 | `mart.mart_daily_campaign_kpi` (VIEW) | 캠페인 일별 KPI | fact와 동일 | - | 뷰라 갱신 불필요 |
 
+## 적재 함수
+
+| 함수 | 입력 → 출력 | 하는 일 |
+|---|---|---|
+| `core.load_google_ads(run_id)` | `raw.raw_google_ads` → `core.dim_campaigns`, `core.fact_ad_performance` | 응답 평탄화, 문자열 숫자 캐스팅, `costMicros / 1,000,000`, 같은 run 안의 중복 키를 `DISTINCT ON`으로 정리, dim → fact 순서로 UPSERT. 반환: `rows_in_payload`, `facts_upserted`, `campaigns_upserted` |
+
+n8n WF1의 `core 표준화` 노드가 호출한다. 테스트: [tests/test_load_google_ads.py](../tests/test_load_google_ads.py)
+
 ## 설계 메모
 
 - **raw는 페이지 단위 jsonb**: 응답을 행으로 쪼개지 않고 받은 그대로 저장한다. 표준화 규칙이 바뀌면 raw에서 다시 core를 만들 수 있다.
