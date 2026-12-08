@@ -33,7 +33,7 @@ flowchart LR
 | Phase | 내용 | 상태 |
 |---|---|---|
 | 0 | 저장소, 설계, 요구사항 정의 | ✅ |
-| 1 | Mock API (Google Ads형) | ⬜ |
+| 1 | Mock API (Google Ads형) | ✅ |
 | 2 | Docker Compose + DB 스키마 | ⬜ |
 | 3 | n8n 수집·적재 워크플로우 | ⬜ |
 | 4 | 이상 감지 + Slack 알림 (MVP) | ⬜ |
@@ -47,4 +47,4 @@ Python · FastAPI · n8n · PostgreSQL · Docker Compose · Google Sheets API ·
 
 ## 문서
 
-- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md)
+- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md)
