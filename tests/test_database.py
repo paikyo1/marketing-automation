@@ -51,8 +51,16 @@ def test_reader_can_read_mart(reader):
     "CREATE TABLE mart.should_fail (id int)",
 ])
 def test_reader_cannot_touch_other_layers_or_write(reader, sql):
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+    # 쓰기는 두 겹으로 막힌다: 역할 기본값 default_transaction_read_only(Phase 9)가 먼저, 없으면 권한 부족
+    with pytest.raises((psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)):
         reader.execute(sql)
+
+
+def test_reader_cannot_write_even_in_read_write_transaction(reader):
+    """세션에서 읽기 전용을 풀어도 권한이 없어 쓰지 못한다 (두 번째 방어선이 따로 동작하는지)."""
+    reader.execute("SET TRANSACTION READ WRITE")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        reader.execute("CREATE TABLE mart.should_fail (id int)")
 
 
 def test_reader_cannot_connect_to_n8n_database():

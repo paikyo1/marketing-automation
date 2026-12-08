@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "marketing-mart": {
+      "type": "stdio",
+      "command": ".venv/Scripts/python.exe",
+      "args": ["services/mcp_server/run.py"]
+    }
+  }
+}

@@ -41,7 +41,8 @@ flowchart LR
 | 6 | KPI 마트(채널·자사몰), 정합성 검증·격리, 누락과 0 구분 | ✅ |
 | 7 | analytics_api LLM 요약(구조화 출력) + 템플릿 대체, 입력 화이트리스트, 토큰·비용 기록 | ✅ (실제 LLM은 동의 후) |
 | 8 | 리포트 시트 4종: CSV(항상) + Google Sheets(서비스 계정, 선택), 키 기준 덮어쓰기 | ✅ (실제 Google Sheets 연결 확인) |
-| 9~10 | MCP, 확장 | ⬜ |
+| 9 | 읽기 전용 MCP 서버(도구 4개, Claude Code·Desktop 연결) + 리포트 요청 Webhook(WF4) | ✅ |
+| 10 | 확장 | ⬜ |
 
 전체 계획: [roadmap.md](docs/roadmap.md)
 
@@ -63,6 +64,8 @@ python -m venv .venv
 
 > 리포트는 기본으로 `output/reports/*.csv`에 쓴다(예시: [output/sample_reports](output/sample_reports/)). Google Sheets는 서비스 계정을 설정하고 `GOOGLE_SHEETS_ENABLED=true`로 켠다([sheets_report.md §3](docs/sheets_report.md)).
 
+> AI 에이전트 조회(Phase 9): 데모 데이터를 채우고(`.\.venv\Scripts\python.exe scripts\seed_demo_data.py`) 이 폴더에서 Claude Code를 열면 `.mcp.json`의 읽기 전용 MCP 서버 연결 승인을 묻는다. 승인 후 "2026-11-05에 Meta ROAS가 왜 떨어졌어?"처럼 묻는다([mcp_server.md](docs/mcp_server.md)). 원하는 날짜의 리포트는 `POST http://localhost:5678/webhook/report-request`(헤더 `X-Report-Token`)로 요청한다.
+
 > `n8n_setup.py`가 WF0(일일 파이프라인)을 게시하므로, n8n 컨테이너가 켜져 있으면 **매일 09:00(KST)에 자동으로 실행**된다(Mock API만 호출). 원하지 않으면 n8n UI에서 WF0을 Unpublish한다.
 
 | 서비스 | 주소 (내 PC에서) |
@@ -80,6 +83,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest                            # DB 통합 + n8n E2E (compose 기동 필요)
 cd services\mock_api; ..\..\.venv\Scripts\python.exe -m pytest  # Mock API 단위 테스트
 cd ..\analytics_api; ..\..\.venv\Scripts\python.exe -m pytest  # analytics_api 단위 테스트 (LLM 호출 없음)
+cd ..\mcp_server; ..\..\.venv\Scripts\python.exe -m pytest     # MCP 서버 단위 테스트 (가짜 DB)
 ```
 
 ## 기술 스택
@@ -88,4 +92,4 @@ Python · FastAPI · n8n · PostgreSQL · Docker Compose · Google Sheets API ·
 
 ## 문서
 
-- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [지표 정의](docs/marketing_metrics.md) · [정합성 검증](docs/data_quality.md) · [n8n 가이드](docs/n8n_guide.md) · [이상 감지](docs/anomaly_detection.md) · [LLM 요약](docs/llm_summary.md) · [리포트(Sheets·CSV)](docs/sheets_report.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)
+- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [지표 정의](docs/marketing_metrics.md) · [정합성 검증](docs/data_quality.md) · [n8n 가이드](docs/n8n_guide.md) · [이상 감지](docs/anomaly_detection.md) · [LLM 요약](docs/llm_summary.md) · [리포트(Sheets·CSV)](docs/sheets_report.md) · [MCP 서버·Webhook](docs/mcp_server.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)

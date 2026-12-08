@@ -355,7 +355,7 @@ flowchart LR
 |---|---|---|
 | 리포트 데이터 | Postgres, `SELECT sheet, key_column, columns, row_count, rows FROM mart.report_sheets($1::date, $2::int)`, Query Parameters `{{ [ $json.run_date, $json.window_days ] }}` | 시트 4개 = item 4개. 각 item의 `rows`가 그 시트의 행 배열 |
 | CSV 저장 | HTTP Request, POST `http://analytics_api:8001/v1/reports/csv`, Body = item 그대로(JSON) | item마다 1번(시트마다 1번) 호출 → `output/reports/*.csv` |
-| Sheets 사용? | IF, 조건 `{{ $env.GOOGLE_SHEETS_ENABLED === 'true' && !!$env.GOOGLE_SHEETS_SPREADSHEET_ID }}` is true | false면 그 뒤 노드가 실행되지 않는다(외부 전송 없음) |
+| Sheets 사용? | IF, 조건 `{{ $env.GOOGLE_SHEETS_ENABLED === 'true' && !!$env.GOOGLE_SHEETS_SPREADSHEET_ID && !$('기준일 계산').first().json.csv_only }}` is true | false면 그 뒤 노드가 실행되지 않는다(외부 전송 없음). `csv_only`는 Phase 9에서 추가한 입력(WF4 Webhook·E2E 테스트용) |
 | (시트) 행 | Code, `$input.all().find(i => i.json.sheet === '...').json.rows.map(row => ({ json: row }))` | 배열 1개를 **행 1개 = item 1개**로 펼친다 |
 | Sheets (시트) | Google Sheets, Credential = Service Account, Operation **Append or Update Row**, Document By ID `{{ $env.GOOGLE_SHEETS_SPREADSHEET_ID }}`, Sheet By Name, Mapping **Map Automatically**, Column to match on `row_key`, Options → Cell Format = **Let n8n format (RAW)**, Settings → Retry On Fail 3회 | 키가 같으면 덮어쓰고 없으면 추가. 시트가 비어 있으면 첫 item의 키 순서로 머리글을 만든다 |
 
@@ -364,6 +364,32 @@ flowchart LR
 - **왜 RAW인가**: 기본값(Let Google Sheets format)은 `2026-11-10`을 날짜로 바꿔 저장하고, 노드는 키를 서식 없는 값(날짜 일련번호)으로 읽어 와 비교한다 → 키가 영원히 일치하지 않아 실행마다 행이 추가된다([sheets_report.md §1-2](sheets_report.md)).
 - **시트 이름을 Expression으로 하나의 노드에 넣지 않은 이유**: Append or Update는 시트 이름·키 열을 **첫 item 기준으로 한 번만** 읽는다. 시트마다 노드를 따로 둔다.
 - **IF 노드 대신 Credential을 빼면 안 되나**: n8n 3.x는 없는 Credential을 참조하는 노드가 있으면 게시를 거부한다. 그래서 키가 없으면 `n8n_setup.py`가 빈 Credential을 만들고, 실행 여부는 IF로 정한다.
+
+## 2-10. 리포트 요청 Webhook WF4 (Phase 9)
+
+`POST /webhook/report-request`로 원하는 날짜의 리포트(WF3)를 실행한다. 개념·호출 예: [mcp_server.md §5](mcp_server.md#5-리포트-요청-webhook-wf4).
+
+```mermaid
+flowchart LR
+    W["리포트 요청<br/>Webhook"] --> V["요청 검증<br/>Code"] --> I{"요청 유효?<br/>IF"}
+    I -- true --> E["리포트 갱신<br/>Execute Workflow → WF3"]
+    I -- false --> R4["잘못된 요청 응답<br/>400"]
+    E -- 성공 --> R2["성공 응답<br/>200"]
+    E -- "오류 출력" --> R5["실패 응답<br/>500"]
+```
+
+| 노드 | 설정 | 하는 일 |
+|---|---|---|
+| 리포트 요청 | Webhook v2.2, POST, Path `report-request`, Authentication **Header Auth**(Credential `Report Webhook Token`: 이름 `X-Report-Token`, 값 = `.env`의 `REPORT_WEBHOOK_TOKEN`), Respond **Using 'Respond to Webhook' Node** | 헤더가 틀리면 n8n이 바로 403을 준다(실행 기록도 남지 않음) |
+| 요청 검증 | Code. 허용 필드 `run_date`·`window_days`·`csv_only`만, `run_date` 형식·실재 날짜·오늘(KST) 이전, `window_days` 1~31 정수, `csv_only` 불리언 | `{valid, errors}` 또는 `{valid, run_date, window_days, csv_only}` 1 item |
+| 요청 유효? | IF `{{ $json.valid }}` is true | |
+| 리포트 갱신 | Execute Workflow(WF3, Wait For Sub-Workflow Completion), 입력 `run_date`·`window_days`·`csv_only`, Settings → On Error **Continue (using error output)** | WF3가 실패하면 두 번째 출력으로 간다 |
+| 성공/실패/잘못된 요청 응답 | Respond to Webhook v1.5, Respond With JSON, Options → Response Code 200/500/400 | 응답 본문을 직접 만든다. `execution_id`로 실행 기록을 찾을 수 있다 |
+
+- **Header Auth Credential**: 값이 n8n DB에 암호화돼 저장되고 워크플로우 JSON에는 Credential ID만 남는다. 그래서 JSON을 커밋해도 토큰이 새지 않는다.
+- **Respond to Webhook을 쓰는 이유**: 기본 응답 모드(`When Last Node Finishes`)는 마지막 노드의 출력을 200으로 돌려준다. 상태 코드를 결과에 따라 바꾸려면 응답 노드가 필요하다.
+- **On Error = Continue (using error output)**: WF0의 호출 노드처럼 `continueRegularOutput`이면 실패해도 200이 나간다. 호출자에게 실패를 알리려고 오류 출력을 따로 연결했다. WF3 자체의 실패 알림은 WF3의 Error Workflow(WF9)가 보낸다.
+- **게시와 재시작**: Webhook은 게시된 버전만 Production URL로 응답하고, CLI로 게시한 경우 n8n을 재시작해야 등록된다([troubleshooting #35](troubleshooting.md)). `n8n_setup.py`가 둘 다 처리한다.
 
 ## 3. 워크플로우 등록 방법
 

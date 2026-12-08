@@ -379,3 +379,30 @@ Key·로그인 정보는 돌려주지 않는다. `llm_key_configured`는 인증 
 
 - 파일은 UTF-8 BOM, 키 순 정렬, 임시 파일 → 원자적 교체. 요청에 없는 키의 행은 보존한다.
 - `null`은 빈칸(값 없음)으로 쓴다. 0과 구분된다.
+
+## 8. 리포트 요청 Webhook (n8n WF4, Phase 9)
+
+### POST http://127.0.0.1:5678/webhook/report-request
+
+| 항목 | 값 |
+|---|---|
+| 인증 | 헤더 `X-Report-Token: <.env의 REPORT_WEBHOOK_TOKEN>`. 없거나 틀리면 `403 Authorization data is wrong!` |
+| 본문 | `{"run_date": "YYYY-MM-DD"(필수, 오늘(KST) 이전), "window_days": 1~31(기본 7), "csv_only": true\|false(기본 false)}`. 그 외 필드는 400 |
+| 200 | `{"status":"completed","run_date","window_days","csv":"output/reports/*.csv","sheets":"updated"\|"skipped","execution_id"}` |
+| 400 | `{"status":"invalid_request","errors":[...]}`. WF3를 실행하지 않는다 |
+| 500 | `{"status":"failed","run_date","error","execution_id"}`. WF3 실패 (WF9가 Slack 알림) |
+
+`csv_only=false`이고 `GOOGLE_SHEETS_ENABLED=true`면 실제 Google 시트도 갱신된다. 설계: [mcp_server.md §5](mcp_server.md#5-리포트-요청-webhook-wf4).
+
+## 9. MCP 도구 (Phase 9, stdio)
+
+HTTP API가 아니라 MCP `tools/call`로 부른다. 입력 JSON Schema는 `tools/list`가 준다. 상세: [mcp_server.md §2](mcp_server.md#2-도구-설계).
+
+| 도구 | 필수 입력 | 선택 입력 | 제한 |
+|---|---|---|---|
+| `get_channel_kpi` | `start_date`, `end_date` | `channel`(google_ads, meta_ads, naver_ads, email, organic, no_utm), `include_daily` | 기간 ≤ 92일, 일별 ≤ 500행 |
+| `get_campaign_kpi` | `campaign`(ID 또는 이름 일부, 1~100자), `start_date`, `end_date` | `source`(google_ads, meta_ads) | 캠페인 ≤ 10개, 기간 ≤ 92일 |
+| `get_anomalies` | `date` | `days`(1~31), `source` | 항목 ≤ 500 |
+| `get_pipeline_status` | `date` | `days`(1~31) | |
+
+오류는 `isError: true`와 한국어 메시지(예: `조회 기간은 최대 92일입니다 (요청 365일). 기간을 나눠 조회하세요.`)로 돌아간다.

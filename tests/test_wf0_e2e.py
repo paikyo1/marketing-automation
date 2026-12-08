@@ -11,7 +11,7 @@ import time
 import pytest
 
 from conftest import ENV, connect
-from n8n_cli import execute, import_copy, mock, n8n_running, node_output, run_data
+from n8n_cli import execute, import_copy, mock, n8n_running, node_output, report_csv_only, run_data
 
 TEST_WF_ID = "WF0E2ETest000001"
 RUN_DATE, WINDOW_START = "2026-11-10", "2026-11-04"
@@ -62,7 +62,7 @@ def normal_runs():
     if not n8n_running():
         pytest.skip("n8n 컨테이너가 실행 중이 아닙니다")
     mock("DELETE", "/mock/faults")
-    import_copy("wf0_daily_pipeline.json", TEST_WF_ID, RUN_DATE)
+    import_copy("wf0_daily_pipeline.json", TEST_WF_ID, RUN_DATE, patch=report_csv_only)
     results = []
     for _ in range(2):
         before = max_run_id()
@@ -109,6 +109,15 @@ def test_orchestrator_summary(normal_runs):
     assert sorted(r["source"] for r in summary) == sorted(SOURCES)
     assert "이상 감지·알림" in run_data(execution)
     assert "리포트 갱신" in run_data(execution)          # Phase 8: WF3 (CSV)
+
+
+def test_report_runs_csv_only(normal_runs):
+    """사본은 WF3에 csv_only=true를 넘긴다 → Sheets를 켠 환경에서도 테스트가 실제 시트로 보내지 않는다 (Phase 9)."""
+    with connect("admin", dbname="n8n") as conn:
+        data = conn.execute(
+            """SELECT d.data FROM execution_entity e JOIN execution_data d ON d."executionId" = e.id
+                WHERE e."workflowId" = 'WF3ReportSync001' ORDER BY e.id DESC LIMIT 1""").fetchone()[0]
+    assert "CSV 저장" in data and "Sheets Daily Summary" not in data
 
 
 # --- 장애 ---------------------------------------------------------------------

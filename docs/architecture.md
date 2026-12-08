@@ -14,7 +14,8 @@ flowchart LR
     end
 
     subgraph ORCH["n8n (오케스트레이션)"]
-        T["Schedule 09:00 KST<br/>Manual / Webhook<br/>run_date"]
+        T["Schedule 09:00 KST<br/>Manual<br/>run_date"]
+        WH["WF4 리포트 요청<br/>Webhook (X-Report-Token)"]
         WF0["WF0 일일 파이프라인<br/>(오케스트레이터)"]
         WF1["WF1 수집·적재 ×3<br/>Google / Meta / 자사몰"]
         WF2["WF2 이상 감지·알림"]
@@ -32,8 +33,9 @@ flowchart LR
     AN["analytics_api<br/>LLM 요약 / 템플릿 대체<br/>CSV 출력"]
     LLM["LLM API<br/>(동의 후 사용)"]
     GS["Google Sheets<br/>(동의 후 사용)"]
-    MCP["MCP 서버<br/>읽기 전용 도구"]
-    AG["Claude 등 AI 에이전트"]
+    MCP["MCP 서버 (stdio)<br/>읽기 전용 도구 4개"]
+    AG["Claude Code / Desktop"]
+    CALLER["호출자<br/>curl·다른 시스템"]
 
     T --> WF0
     WF0 --> WF1
@@ -55,7 +57,9 @@ flowchart LR
     WF1 -. "실패" .-> WFE
     WFE --> OPS
     WFE --> SLK
-    MART --> MCP --> AG
+    MART -- "marketing_reader<br/>읽기 전용" --> MCP
+    MCP <-- "JSON-RPC" --> AG
+    CALLER -- "POST /webhook/report-request" --> WH --> WF3
 ```
 
 ## 2. 처리 단계
@@ -74,6 +78,8 @@ flowchart LR
 | 10 | 요약 생성 | analytics_api | 구조화 JSON 요약 → `ops.ai_summaries` | LLM 실패 / Key 없음 → 템플릿 요약, analytics_api 장애 → SQL 문장 ([llm_summary.md](llm_summary.md)) |
 | 11 | 리포트 갱신 (WF3) | SQL `mart.report_sheets` → analytics_api CSV, (켠 경우) n8n Google Sheets | 시트 4종: CSV는 항상, Sheets는 선택. 최근 7일을 키 기준 덮어쓰기 | Sheets 꺼짐·미설정 → CSV만 ([sheets_report.md](sheets_report.md)) |
 | 12 | 알림 | n8n HTTP → Slack Webhook | 신규 이상 건 메시지 | `ops.notification_log`로 중복 방지 |
+| (요청 시) | 리포트 요청 (WF4) | n8n Webhook → WF3 | 지정 날짜의 시트 4종 | 토큰 오류 403, 본문 오류 400(WF3 미실행), WF3 실패 500 ([mcp_server.md §5](mcp_server.md)) |
+| (질의 시) | AI 에이전트 조회 | MCP 서버(호스트, stdio) → `marketing_reader` | 채널·캠페인 KPI, 이상 징후, 수집 상태 | 입력 오류·DB 장애 → 도구 오류 메시지(`isError`) ([mcp_server.md](mcp_server.md)) |
 
 ## 3. 컨테이너와 네트워크
 
@@ -81,6 +87,7 @@ flowchart LR
 flowchart TB
     subgraph HOST["Windows 호스트 (브라우저, VS Code, Claude)"]
         B["localhost:5678 n8n UI<br/>localhost:8000/docs Mock API Swagger<br/>localhost:8001/docs analytics_api (Phase 7)<br/>localhost:5442 Postgres (호스트 포트)"]
+        MS["MCP 서버 (Phase 9)<br/>Claude Code/Desktop의 자식 프로세스"]
     end
     subgraph NET["docker compose 네트워크"]
         N["n8n :5678"]
@@ -93,8 +100,10 @@ flowchart TB
     N -- "http://analytics_api:8001" --> A
     N -- "postgres:5432" --> P
     A -- "postgres:5432" --> P
+    MS -- "127.0.0.1:5442<br/>marketing_reader" --> P
 ```
 
+- MCP 서버만 컨테이너가 아니라 **호스트**에서 돈다. Host(Claude)가 stdio로 직접 띄워야 하기 때문이다. 그래서 DB에는 호스트 포트(5442)로 붙는다.
 - 컨테이너끼리는 **서비스 이름**으로 통신한다. n8n 안에서 `localhost:8000`을 부르면 n8n 컨테이너 자기 자신을 가리키므로 실패한다 (Phase 2에서 `Connection refused`로 확인).
 - **호스트 포트와 컨테이너 포트는 다르다.** 내 PC에서 Postgres에 접속할 때는 `localhost:5442`, 컨테이너끼리는 `postgres:5432`. 5432는 다른 프로젝트가 쓰고 있어 호스트 쪽만 5442로 바꿨다(`.env`의 `POSTGRES_HOST_PORT`).
 - 모든 포트는 `127.0.0.1`에만 바인딩해 같은 네트워크의 다른 PC에서는 접근할 수 없다.
@@ -125,7 +134,7 @@ pipeline/                      # GitHub: marketing-automation
 │  │  ├─ app/ (main.py, routes/, schemas/, data_generator/)
 │  │  ├─ tests/, Dockerfile, requirements.txt
 │  ├─ analytics_api/           # 내부: LLM 요약, 템플릿 대체, CSV 출력
-│  └─ mcp_server/              # 확장: AI 에이전트용 읽기 전용 도구
+│  └─ mcp_server/              # AI 에이전트용 읽기 전용 MCP 도구 (호스트 .venv에서 stdio로 실행, Phase 9)
 ├─ database/
 │  ├─ init/                    # DB·계정·스키마 생성
 │  ├─ raw/  core/  marts/  ops/

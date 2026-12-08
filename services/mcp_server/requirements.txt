@@ -1,0 +1,4 @@
+# MCP 서버 (Phase 9). 호스트에서 루트 .venv로 실행한다 (Claude Code / Claude Desktop이 stdio로 띄움)
+mcp==2.3.0
+psycopg[binary]==3.3.9
+python-dotenv==1.2.4

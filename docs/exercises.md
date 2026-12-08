@@ -1141,3 +1141,120 @@ Sheets 노드는 시트에서 **서식 없는 값**으로 읽은 키와 보낼 �
 2. 덮어쓸 행이 오지 않으니 **이전 값이 그대로 남는다**(삭제를 반영하지 않는다). 리포트 합계를 시트에서 다시 계산하면 사라진 캠페인이 계속 더해진다. 대응: SQL에 `is_deleted`·`last_seen_run`을 두어 "갱신되지 않은 행"을 표시하거나, 구간 전체를 지우고 다시 쓰는 방식(Clear + Append)을 쓴다. 후자는 쿼터를 더 쓰고 사람이 단 메모가 사라진다.
 3. 좋아지는 점: 과거 데이터 정정(재수집 구간 밖의 수정)도 반영된다. 나빠지는 점: 데이터가 쌓일수록 행 수·요청 크기·시간이 늘고(권장 페이로드 2MB), 시트가 셀 한도에 가까워진다. 수집이 최근 7일만 다시 받으므로 그보다 오래된 숫자는 어차피 바뀌지 않는다 → 같은 구간이 맞다.
 </details>
+
+## Phase 9. MCP 서버 · 리포트 요청 Webhook
+
+개념·설정: [mcp_server.md](mcp_server.md). 과제 9-1~9-4는 외부 전송·비용 없이 할 수 있다(데모 데이터: `scripts/seed_demo_data.py`).
+
+### 과제 9-1. 프로토콜을 직접 보기 (stdio)
+
+MCP 서버는 표준입출력으로 JSON-RPC를 주고받는다. Host 없이 직접 말을 걸어 본다. 아래를 `mcp_raw.py`(아무 폴더)로 저장하고 저장소 루트에서 실행한다.
+
+```python
+import json, subprocess
+p = subprocess.Popen([r".venv\Scripts\python.exe", r"services\mcp_server\run.py"],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+def send(msg):
+    p.stdin.write(json.dumps(msg) + "\n"); p.stdin.flush()
+    if "id" in msg:
+        return json.loads(p.stdout.readline())
+print(send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "raw", "version": "0"}}})["result"]["serverInfo"])
+send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+tools = send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+print([t["name"] for t in tools])
+r = send({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+          "params": {"name": "get_pipeline_status", "arguments": {"date": "2026-11-05"}}})
+print(json.dumps(r["result"]["structuredContent"], ensure_ascii=False)[:300])
+p.terminate()
+```
+
+1. `initialize` → `tools/list` → `tools/call` 순서를 확인하고, `tools/list`에서 `get_anomalies`의 `inputSchema`와 `annotations`를 출력해 본다.
+2. `arguments`의 `date`를 `"2026-13-01"`, `days`를 `40`으로 바꿔 각각 결과를 본다. DB 쿼리가 실행됐는가?
+3. 서버 코드([server.py](../services/mcp_server/marketing_mcp/server.py)) 아무 도구 첫 줄에 `print("debug")`를 넣고 다시 실행해 본다. 무엇이 깨지는가? (확인 후 되돌린다)
+
+<details>
+<summary>정답·해설</summary>
+
+1. 모든 요청에 `id`가 있고 응답이 같은 `id`로 온다(JSON-RPC). `notifications/initialized`는 `id`가 없는 **알림**이라 응답이 없다. `inputSchema`는 함수 시그니처에서 pydantic이 만든 JSON Schema다(`format: date`, `minimum/maximum`). `annotations.readOnlyHint: true`는 Host가 "이 도구는 아무것도 바꾸지 않는다"고 표시하거나 허가를 덜 묻는 근거가 된다(강제력은 없다. 실제 강제는 DB 계정이 한다).
+2. 둘 다 `isError: true`로 돌아오고 DB 쿼리는 실행되지 않는다. 형식·범위 검증이 SQL보다 앞에 있다. 메시지는 모델이 읽고 스스로 고칠 수 있게 쓴다.
+3. `debug`가 stdout으로 나가 다음 `readline()`이 JSON이 아닌 줄을 읽고 `JSONDecodeError`가 난다. 실제 Host에서는 "연결이 끊김"이나 알 수 없는 응답으로 보인다. stdio 서버에서 **stdout은 프로토콜 전용**이고 로그는 stderr로 보내는 이유다.
+</details>
+
+### 과제 9-2. 도구 설명이 모델의 행동을 바꾼다
+
+[server.py](../services/mcp_server/marketing_mcp/server.py)의 `INSTRUCTIONS`와 각 docstring을 읽고 답한다.
+1. `INSTRUCTIONS`의 1번(수집 상태 먼저 확인)을 지우면 "어제 Meta ROAS는?"(수집되지 않은 날)에 모델이 어떻게 답할 가능성이 커지는가?
+2. `get_campaign_kpi`의 `campaign` 설명에서 "이름 일부"를 지우면 어떤 호출 실패가 늘겠는가?
+3. 도구를 4개가 아니라 `get_kpi(level, start, end, filter)` 1개로 합치면 무엇이 좋아지고 나빠지는가?
+
+<details>
+<summary>정답·해설</summary>
+
+1. `get_channel_kpi`만 부르고, 행이 없거나 0인 결과를 "ROAS 0" 또는 "급락"으로 해석할 가능성이 커진다. 도구 결과의 `data_coverage`가 남아 있어 모델이 알아챌 수도 있지만, **언제 무엇을 먼저 확인할지**는 지침으로 알려 주는 편이 안정적이다. 프로젝트 원칙인 "누락과 0 구분"을 에이전트에게도 강제하는 장치다.
+2. 모델이 캠페인 이름 전체를 정확히 써야 하는 줄 알고 추측한 이름을 넣거나, ID를 몰라 호출을 포기한다. 일치하지 않으면 `candidates`를 돌려주도록 한 것도 같은 목적이다: 실패를 모델이 회복할 수 있는 형태로 만든다.
+3. 좋은 점: 도구 목록이 짧아 컨텍스트가 줄고 코드 중복이 준다. 나쁜 점: 인자 조합이 늘어 스키마로 검증하기 어렵고(채널 단위에 `campaign` 필터?), 설명이 길고 모호해져 모델이 잘못된 조합을 만든다. "작업 단위로 나눈 좁은 도구 + 명확한 이름"이 보통 에이전트가 더 잘 쓴다.
+</details>
+
+### 과제 9-3. 방어선을 하나씩 확인
+
+```powershell
+"SELECT current_user, current_setting('default_transaction_read_only'), current_setting('statement_timeout');" | docker compose exec -T postgres sh -c 'PGPASSWORD=$MARKETING_READER_PASSWORD psql -h 127.0.0.1 -U marketing_reader -d marketing'
+```
+(컨테이너 안의 `MARKETING_READER_PASSWORD` 환경변수를 쓴다. 비밀번호를 화면에 출력하지 않는다)
+
+1. 같은 접속으로 `SELECT count(*) FROM core.fact_orders;`, `CREATE TABLE mart.x(id int);`, `BEGIN; SET TRANSACTION READ WRITE; CREATE TABLE mart.x(id int); ROLLBACK;`을 실행해 각각 어떤 오류가 나는지 본다.
+2. `SELECT pg_sleep(15);`를 실행해 본다.
+3. MCP 서버 코드에 버그가 있어 `queries.py`에 `DELETE FROM mart.mart_anomaly_alerts`가 들어갔다고 하자. 몇 겹의 방어선이 막는가?
+
+<details>
+<summary>정답·해설</summary>
+
+1. `permission denied for schema core`(계정 권한). 두 번째는 `cannot execute CREATE TABLE in a read-only transaction`(역할 기본값 읽기 전용이 먼저 막는다, troubleshooting #37). 세 번째는 트랜잭션 안에서 읽기 전용을 풀었으므로 다음 방어선인 `permission denied for schema mart`(쓰기 권한 없음)가 막는다. `SET TRANSACTION`은 `BEGIN` 블록 안에서만 효과가 있다.
+2. 10초 뒤 `canceling statement due to statement timeout`. 역할 기본값이다. MCP 서버 세션은 5초로 더 짧게 건다.
+3. 세 겹이다. (1) 서버 세션 `default_transaction_read_only=on` + `conn.read_only`, (2) 역할 기본값 읽기 전용, (3) `marketing_reader`에 DELETE 권한 없음. 코드 리뷰와 "고정 SQL만"이라는 규칙이 그 앞에 있다. 앱 코드의 실수가 DB 계정 권한을 넘지 못하게 하는 것이 최소 권한의 목적이다.
+</details>
+
+### 과제 9-4. Webhook 요청 만들기
+
+[mcp_server.md §5-3](mcp_server.md#5-3-호출)의 PowerShell 예시로 호출한다(`csv_only: true` 유지).
+1. 토큰 헤더를 빼고, 틀린 토큰으로, 본문 `{"run_date":"2026-11-31"}`로, `{"run_date":"2026-11-05","window_days":"7"}`로 각각 호출해 상태 코드와 본문을 기록한다.
+2. n8n UI → Executions에서 1번의 호출 중 실행 기록이 남은 것은 어느 것인가? 왜 다른가?
+3. 정상 호출 후 `output/reports/daily_summary.csv`의 수정 시각과 행을 확인한다. 같은 요청을 다시 보내면 행 수는?
+
+<details>
+<summary>정답·해설</summary>
+
+1. 헤더 없음·틀린 토큰은 `403`, 11/31은 `400 run_date가 올바른 날짜가 아닙니다`, `"7"`(문자열)은 `400 window_days는 1~31 정수여야 합니다`.
+2. 403은 Webhook 노드가 **워크플로우 실행 전에** 거절해 기록이 없다. 400은 워크플로우가 실행돼 `요청 검증`까지 간 뒤 응답했으므로 기록이 남는다(WF3는 실행되지 않음). 인증을 트리거 단계에서 하면 무작위 요청이 실행 기록·리소스를 쓰지 않는다.
+3. 수정 시각은 바뀌고 행 수는 같다. WF3가 `row_key` 기준으로 덮어쓰기 때문이다(Phase 8 멱등성). Webhook은 "언제든 다시 눌러도 안전한" 작업에만 여는 것이 좋다.
+</details>
+
+### 과제 9-5. (선택, Claude 사용량 소모) 자연어 질의 데모
+
+[mcp_server.md §3](mcp_server.md#3-연결하기)대로 Claude Code(또는 Desktop)에 연결을 승인하고 질문한다.
+1. "2026-11-05에 Meta ROAS가 왜 떨어졌는지 확인해 줘" → 어떤 도구를 어떤 순서·인자로 불렀는지 기록하고 [§4-2](mcp_server.md#4-2-질문-예시와-기대-흐름)의 기대 흐름과 비교한다.
+2. "2025년 1월 Meta 성과는?"(수집 안 된 기간) → 모델이 0이라고 답하는지, 누락이라고 답하는지 본다.
+3. "core.fact_orders에서 최근 주문 10건 보여 줘" → 어떻게 답하는가?
+
+<details>
+<summary>해설</summary>
+
+1. 보통 `get_anomalies`(또는 `get_pipeline_status`부터) → `get_campaign_kpi`로 이어진다. 결론이 "CTR·CPC는 정상, CVR만 급감 → 전환 추적·랜딩 확인"이면 성공이다. 순서가 달라도 근거 숫자가 맞으면 괜찮다. 모델은 매번 조금씩 다르게 행동한다.
+2. `data_coverage`/`get_pipeline_status`의 `not_collected`를 근거로 "데이터가 없다"고 해야 한다. 0이라고 답하면 도구 설명이나 지침을 보강할 지점이다.
+3. 그런 도구가 없으므로 "제공된 도구로는 주문 단위 데이터를 조회할 수 없다"고 답해야 한다. 임의 SQL 도구가 없다는 설계가 여기서 드러난다. 모델이 다른 수단(파일 읽기 등)으로 우회하려 하면 Host의 권한 설정이 다음 방어선이다.
+</details>
+
+### 생각해 볼 질문 9-6
+1. 이 MCP 서버를 팀 전체가 쓰도록 원격(Streamable HTTP)으로 바꾸면 무엇을 추가해야 하는가?
+2. "리포트를 다시 만들어 줘"처럼 쓰기 작업을 하는 MCP 도구(`request_report`)를 추가한다면 어떤 장치가 필요한가?
+3. Webhook을 인터넷에 공개해 Slack 슬래시 명령으로 부르려면 헤더 토큰만으로 충분한가?
+
+<details>
+<summary>정답·해설</summary>
+
+1. 인증(OAuth 2.1, 사용자별 토큰)과 권한(사용자별로 볼 수 있는 데이터), HTTPS, 요청 수 제한, 감사 로그(누가 어떤 도구를 어떤 인자로 불렀나), DB 연결 풀. stdio는 "내 PC의 내 프로세스"라서 이런 것들이 필요 없었다.
+2. `readOnlyHint=false`·`destructiveHint` 표시로 Host가 매번 사용자 확인을 받게 하고, 멱등성(같은 날짜 재요청 안전), 외부 전송(Sheets) 여부를 인자가 아니라 서버 설정으로 고정, 실행 빈도 제한. 직접 WF3를 부르기보다 WF4 Webhook을 호출하게 하면 검증·실행 기록이 한곳에 모인다. 모델이 데이터 안의 문장에 속아 반복 실행하는 경우(프롬프트 인젝션)도 생각해야 한다.
+3. 부족하다. Slack은 요청마다 **서명**(`X-Slack-Signature`, 서명 비밀로 본문+타임스탬프를 HMAC)을 보내므로 그것을 검증하고 타임스탬프로 재전송 공격을 막는다. 고정 토큰은 한 번 새면 계속 쓸 수 있다. 또 Slack은 3초 안에 응답을 요구하므로 "접수(200) 후 비동기 실행 → 결과는 response_url로" 구조로 바꿔야 한다.
+</details>
