@@ -320,7 +320,7 @@ Mock API와 달리 **외부 세계가 아니라 이 프로젝트의 내부 서�
 ```json
 {"status": "ok", "llm_enabled": false, "llm_provider": "openai", "llm_key_configured": false, "llm_model": "gpt-6.2-sol"}
 ```
-Key 값은 돌려주지 않는다.
+Key·로그인 정보는 돌려주지 않는다. `llm_key_configured`는 인증 준비 여부다: openai/anthropic은 Key 있음, `codex`는 CLI 설치 + `CODEX_HOME/auth.json` 있음.
 
 ### POST /v1/anomaly-summaries
 
@@ -355,6 +355,6 @@ Key 값은 돌려주지 않는다.
 }
 ```
 
-`fallback_reason`: `disabled`, `no_api_key`, `auth_error`, `permission_denied`, `model_not_found`, `rate_limited`, `insufficient_quota`(OpenAI 크레딧 소진), `bad_request`, `api_error_<상태코드>`, `timeout`, `connection_error`, `refusal`, `max_tokens`, `incomplete_<이유>`, `status_<상태>`, `empty_output`, `invalid_output`
+`fallback_reason`: `disabled`, `no_api_key`, `codex_not_installed`, `codex_not_logged_in`, `auth_error`, `permission_denied`, `model_not_found`, `rate_limited`, `insufficient_quota`(OpenAI 크레딧 소진), `bad_request`, `api_error_<상태코드>`, `timeout`, `connection_error`, `refusal`, `max_tokens`, `incomplete_<이유>`, `status_<상태>`, `empty_output`, `invalid_output`, (codex) `usage_limit`(구독 한도 소진), `cli_error`, `cli_exit_<코드>`, `incomplete`
 
-`meta.provider`는 실제로 공급자 API를 호출한 경우에만 `openai` 또는 `anthropic`이다.
+`meta.provider`는 실제로 공급자를 호출한 경우에만 `openai`, `anthropic`, `codex` 중 하나다. `codex`는 구독 요금에 포함되므로 `cost_usd`가 항상 0이고, `request_id`에는 Codex 스레드 ID가 들어간다.

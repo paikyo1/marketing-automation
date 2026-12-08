@@ -85,7 +85,7 @@ class SummaryMeta(BaseModel):
     output_tokens: int = 0               # 사고(thinking) 토큰 포함
     cost_usd: float = 0.0
     latency_ms: int = 0
-    request_id: str | None = None        # Anthropic request-id (문의·추적용)
+    request_id: str | None = None        # 공급자의 요청 ID (Anthropic request-id, OpenAI x-request-id, Codex thread_id)
 
 
 class SummaryResponse(BaseModel):

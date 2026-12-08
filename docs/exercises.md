@@ -995,3 +995,54 @@ cd services\analytics_api
 4. (1) 캠페인 단위 요약 대신 **하루 1회 묶음 요약**(상위 N건 + 나머지는 템플릿)으로 호출 수 자체를 줄인다. (2) 즉시성이 필요 없다면 Message Batches API(50% 할인, 비동기)를 쓴다. (3) 시스템 프롬프트가 길어지면 프롬프트 캐싱을 쓴다. (4) n8n HTTP 노드의 배치 옵션으로 동시 요청 수를 제한해 429를 줄인다. (5) 더 저렴한 모델이나 낮은 effort는 실제 알림 표본으로 품질을 비교한 뒤 정한다.
 5. `ops.ai_summaries`에 그날 보낸 요약이 `summary_id`·`input_hash`·`model`·`prompt_version`과 함께 남아 있으므로 "어제 보낸 메시지"를 그대로 찾아 보여 줄 수 있다. 입력 해시가 다르면 재수집으로 숫자가 바뀐 것이고, 같다면 모델의 표현 차이다. 그래서 가설은 "검증 전 추정"으로 표시하고, 판단의 근거는 항상 위쪽의 **SQL 숫자 줄**이라고 안내한다. 재현성이 더 중요하다면 같은 알림은 캐시(질문 1)로 한 번만 만든다.
 </details>
+
+### 과제 7-7. Codex 공급자는 무엇을 막고 있나 (비용 없음)
+
+`LLM_PROVIDER=codex`는 API 대신 **에이전트 CLI**를 부품으로 쓴다. 에이전트는 원래 명령을 실행하고 파일을 읽는 도구다. 무엇을 어떻게 막았는지 확인한다.
+
+1. [services/analytics_api/app/llm_codex.py](../services/analytics_api/app/llm_codex.py)의 `build_command()`와 `child_env()`를 읽고, 각 옵션이 막는 위험을 한 줄씩 적는다.
+2. 네트워크 없는 컨테이너에서 켜진 기능 목록을 본다(로그인·호출 없음).
+   ```powershell
+   docker run --rm --network none marketing-automation/analytics_api:0.1.0 codex features list
+   ```
+3. 로그인하지 않은 상태에서 codex 공급자를 켜면 어떻게 되는지 확인한다.
+   ```powershell
+   docker compose exec -e LLM_ENABLED=true -e LLM_PROVIDER=codex analytics_api python -c "from app.config import get_settings as g; s=g(); print(s.llm_ready, s.missing_credentials_reason)"
+   ```
+
+<details>
+<summary>정답·해설</summary>
+
+- `--disable shell_tool`/`unified_exec` 등: 명령 실행·브라우저·이미지 도구를 없앤다 → 프롬프트 주입이 성공해도 할 수 있는 일이 "글 쓰기"뿐이다.
+- `--sandbox read-only` + `-C <빈 임시 폴더>`: 그래도 명령이 실행되면 쓰기와 네트워크가 막히고, 작업 폴더에는 읽을 것이 없다.
+- `child_env()`: DB 비밀번호·API Key를 하위 프로세스에 넘기지 않는다. `OPENAI_API_KEY`/`CODEX_API_KEY`가 없으니 **API 과금으로 바뀔 수도 없다**(구독 로그인만 사용).
+- `--ephemeral`: 대화 기록 파일을 남기지 않는다. `--ignore-user-config`/`--ignore-rules`: 볼륨 안 설정 파일이 동작을 바꾸지 못한다.
+- `--output-schema`: OpenAI API의 `strict` 스키마와 같은 역할. 그래도 받은 뒤 Pydantic으로 다시 검증한다(공급자를 믿지 않고 경계에서 검사).
+- 3번 결과는 `False codex_not_logged_in`. 요청을 보내면 템플릿(`fallback_reason = codex_not_logged_in`)이 나가고 알림은 정상 발송된다.
+</details>
+
+### 과제 7-8. (선택, **구독 한도 사용·외부 전송 동의 후**) Codex 구독으로 요약 1회
+
+1. [llm_summary.md §3-1](llm_summary.md)대로 컨테이너 안에서 `codex login --device-auth` → `.env`에 `LLM_ENABLED=true`, `LLM_PROVIDER=codex` → `docker compose up -d analytics_api`.
+2. 과제 7-5의 2~4번을 그대로 한다.
+3. `latency_ms`, `input_tokens`, `cost_usd`를 과제 7-5(API)와 비교한다.
+4. 끝나면 `LLM_ENABLED=false`로 되돌린다. 로그인은 볼륨에 남는다(지우려면 `docker compose exec analytics_api codex logout`).
+
+<details>
+<summary>해설</summary>
+
+- `cost_usd`는 0이지만 공짜는 아니다. 구독 플랜의 Codex 사용 한도에서 차감된다. 한도를 다 쓰면 `usage_limit`으로 템플릿이 나간다.
+- 입력 토큰이 API보다 훨씬 많다. Codex는 우리 프롬프트 앞에 자체 에이전트 지시문(도구 설명 등)을 붙이기 때문이다. 지연도 에이전트 기동 시간만큼 길다.
+- `request_id`에는 Codex 스레드 ID가 남는다.
+</details>
+
+### 생각해 볼 질문 7-9
+1. 공식 문서는 CI 같은 자동화에는 API Key를 기본으로 권장한다. 그런데도 이 프로젝트에서 구독 로그인(codex)을 써도 괜찮은 조건은 무엇이고, 운영 서비스로 바뀌면 왜 API Key로 돌아가야 할까?
+2. 호스트의 `~/.codex/auth.json`을 컨테이너에 마운트하지 않고 따로 로그인한 이유는?
+
+<details>
+<summary>정답·해설</summary>
+
+1. 괜찮은 조건: 내 PC에서만 도는 학습용이고, 하루 호출이 몇 건이며, 개인 계정의 한도를 쓰는 것을 본인이 알고 동의했다. 운영으로 바뀌면: 개인 구독은 사람 한 명의 대화형 사용을 전제로 한 한도·약관이라 여러 사람·서비스가 기대는 자동화에는 맞지 않는다. 그 사람이 퇴사하거나 비밀번호를 바꾸면 서비스가 멈춘다. 사용량·비용을 조직 단위로 관리·청구할 수 없고, 한도가 다른 사람의 Codex 사용과 섞인다. API Key는 조직 계정에 묶이고, 사용 한도·감사·교체(rotate)가 가능하다.
+2. (1) 같은 로그인을 두 곳에서 쓰면 한쪽이 토큰을 갱신할 때 다른 쪽 토큰이 무효가 될 수 있다. (2) 호스트 폴더를 마운트하면 컨테이너가 데스크톱 앱의 설정·기록 전체를 읽고 쓸 수 있다. (3) 컨테이너용 로그인을 따로 두면 그것만 로그아웃(취소)할 수 있다. 피해 범위를 줄이는 것이 핵심이다.
+</details>

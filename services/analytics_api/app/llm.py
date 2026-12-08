@@ -1,6 +1,6 @@
 """LLM 요약의 공급자 공통 부분: 프롬프트, 입력 해시, 결과 검증, 공급자 선택.
 
-공급자별 차이(SDK 호출 모양, 응답 구조, 오류 클래스, 단가)는 llm_openai.py / llm_anthropic.py에만 둔다.
+공급자별 차이(SDK·CLI 호출 모양, 응답 구조, 오류 처리, 단가)는 llm_openai.py / llm_anthropic.py / llm_codex.py에만 둔다.
 흐름은 같다: 입력(화이트리스트 검증 완료) → 프롬프트 → API(JSON 스키마 강제)
             → '왜 멈췄는가' 확인 → 스키마 검증 → 개수 제한.
 어느 단계든 실패하면 LLMFailure를 던지고 호출부(main.py)가 템플릿으로 대체한다.
@@ -107,9 +107,11 @@ def validate_output(text: str | None, usage: dict) -> AnomalySummary:
 
 
 def summarize_with_llm(data: AnomalyInput, settings: Settings, client=None) -> tuple[AnomalySummary, SummaryMeta]:
-    """선택한 공급자로 요약한다. client는 테스트에서 가짜 SDK 클라이언트를 넣을 때만 쓴다."""
+    """선택한 공급자로 요약한다. client는 테스트에서 가짜 SDK 클라이언트(codex는 가짜 subprocess.run)를 넣을 때만 쓴다."""
     if settings.llm_provider == "openai":
         from .llm_openai import PROVIDER, call
+    elif settings.llm_provider == "codex":
+        from .llm_codex import PROVIDER, call     # client 자리에 가짜 subprocess.run을 넣는다
     else:
         from .llm_anthropic import PROVIDER, call
     summary, usage = call(data, settings, client)
