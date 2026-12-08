@@ -14,7 +14,7 @@
 | 5 | Meta형·자사몰 추가, 표준화, Pagination, 429/500, Retry, 최근 N일 재수집, Schedule, Error Workflow | 오프셋 vs 커서 페이지네이션, 재시도·백오프·`Retry-After`, Timeout, 멱등성, 어트리뷰션 지연 | 오류 시나리오에서 재시도 또는 실패 기록·알림 | ✅ |
 | 6 | KPI 마트 전체 + 정합성 검증 + 격리 | 광고 KPI 해석, 기여 매출 vs 실매출, 누락과 0 구분 | 검증 리포트, pytest / SQL 테스트 | ✅ |
 | 7 | `analytics_api` LLM 요약 + 템플릿 대체 | LLM API 요청 구조, 구조화 출력(JSON 스키마), 토큰·비용, 실패 처리, 데이터 최소화 | Key 없이 동작, **동의 후** 실제 호출 | ✅ (실제 호출은 동의 대기) |
-| 8 | Google Sheets(서비스 계정) + CSV 대체, 실제 Slack(선택) | Google Cloud 프로젝트, API 활성화, 서비스 계정, OAuth와의 차이, 쿼터 | **동의 후** 연결, 중복 행 없음 | ✅ CSV·WF3 (실제 Sheets·Slack은 동의 대기) |
+| 8 | Google Sheets(서비스 계정) + CSV 대체, 실제 Slack(선택) | Google Cloud 프로젝트, API 활성화, 서비스 계정, OAuth와의 차이, 쿼터 | **동의 후** 연결, 중복 행 없음 | ✅ CSV·WF3, 실제 Google Sheets 연결 확인 (실제 Slack은 선택·미연결) |
 | 9 | MCP 서버 + Webhook Trigger 리포트 요청 | MCP 구조(tools), stdio 전송, 에이전트 도구 설계, Webhook Trigger | Claude에서 자연어 질의 데모 | ⬜ |
 | 10 | Z-score 비교, 카피 보조, (선택) 비동기 리포트 매체, 포트폴리오 문서·데모 | 통계 기반 이상 감지, 폴링 패턴 | README 데모, 포트폴리오 문서 | ⬜ |
 
@@ -36,7 +36,7 @@
 | Docker Desktop 29 / Compose v5 | ✅ 설치됨 | Phase 2 전에 실행 필요, WSL2 백엔드 |
 | WSL2 Ubuntu | ✅ 설치됨 | 필수는 아님 |
 | Slack 워크스페이스 + Incoming Webhook | ⬜ Phase 8 (선택) | 무료. 없으면 Mock 수신기 사용 |
-| Google Cloud 프로젝트 + 서비스 계정 | ⬜ Phase 8 (동의 후 사용자가 생성) | Sheets API 무료(분당 60회/서비스 계정). 없으면 CSV. 절차: [sheets_report.md §3](sheets_report.md) |
+| Google Cloud 프로젝트 + 서비스 계정 | ✅ Phase 8 (2026-12-08 연결) | Sheets API 무료(분당 60회/서비스 계정). 없으면 CSV. 절차: [sheets_report.md §3](sheets_report.md) |
 | LLM API Key | ⬜ Phase 7 (동의 후 발급) | 유료. 기본 OpenAI `gpt-6.2-sol`(요약 1회 약 $0.02~0.04), Claude로 교체 가능, 또는 Key 없이 ChatGPT(Codex) 구독으로 `LLM_PROVIDER=codex`. 없으면 템플릿 요약. 켜는 법: [llm_summary.md §3](llm_summary.md) |
 
 ## 4. 예상되는 기술적 문제와 대응

@@ -40,7 +40,7 @@ flowchart LR
 | 5 | Meta형·자사몰 추가, 페이지네이션, 재시도, 스케줄, Error Workflow | ✅ |
 | 6 | KPI 마트(채널·자사몰), 정합성 검증·격리, 누락과 0 구분 | ✅ |
 | 7 | analytics_api LLM 요약(구조화 출력) + 템플릿 대체, 입력 화이트리스트, 토큰·비용 기록 | ✅ (실제 LLM은 동의 후) |
-| 8 | 리포트 시트 4종: CSV(항상) + Google Sheets(서비스 계정, 선택), 키 기준 덮어쓰기 | ✅ (실제 Sheets는 동의 후) |
+| 8 | 리포트 시트 4종: CSV(항상) + Google Sheets(서비스 계정, 선택), 키 기준 덮어쓰기 | ✅ (실제 Google Sheets 연결 확인) |
 | 9~10 | MCP, 확장 | ⬜ |
 
 전체 계획: [roadmap.md](docs/roadmap.md)

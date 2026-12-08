@@ -169,4 +169,19 @@ flowchart LR
 | `tests/test_wf3_e2e.py` | 실제 n8n으로 WF3 2회: 시트 4종 CSV 저장, SQL과 값 일치, 재실행 시 행 수 그대로, Sheets 꺼짐이면 Sheets 노드 미실행 | 없음 |
 | `tests/test_wf0_e2e.py` | WF0이 `리포트 갱신`까지 실행 | 없음 |
 
-Google Sheets 경로는 자동 테스트하지 않는다(실제 계정·외부 전송 필요). 연결 후 3-4의 3~4번으로 수동 확인한다.
+Google Sheets 경로는 자동 테스트하지 않는다(실제 계정·외부 전송 필요). `test_wf3_e2e.py`는 테스트 사본의 `Sheets 사용?` 조건을 false로 고정해 `.env`와 상관없이 시트로 보내지 않는다.
+단, `test_wf0_e2e.py`는 **게시된 운영 WF3**를 호출하므로 Sheets를 켠 상태에서 실행하면 실제 시트도 갱신된다(같은 Mock 데이터를 키 기준으로 덮어쓰므로 중복은 생기지 않는다).
+
+### 실제 연결 확인 (2026-12-08)
+
+기준일 2026-11-10으로 WF3를 2회 실행한 뒤, 읽기 전용 임시 워크플로우로 4개 탭을 다시 읽어 확인했다.
+
+| 시트 | 행 (기대) | 중복 `row_key` | 열 |
+|---|---|---|---|
+| Daily Summary | 7 (7) | 0 | 16 |
+| Channel Performance | 42 (42) | 0 | 20 |
+| Campaign Performance | 77 (77) | 0 | 17 |
+| Anomaly Alerts | 1 (1) | 0 | 18 |
+
+- `row_key`·`stat_date`는 문자열 `2026-11-10` 그대로, 금액·비율은 숫자로 저장됐다(RAW). USER_ENTERED였다면 Daily Summary가 2회차에 14행이 됐을 것이다([troubleshooting #34](troubleshooting.md)).
+- 키 파일은 다운로드된 이름(`<프로젝트ID>-<키ID>.json`) 그대로 두면 `n8n_setup.py`가 찾지 못한다 → `secrets/google-service-account.json`으로 이름을 바꾸거나 `.env`의 `GOOGLE_SERVICE_ACCOUNT_KEY_FILE`에 실제 경로를 적는다.
