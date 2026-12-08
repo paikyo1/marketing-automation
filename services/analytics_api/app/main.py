@@ -11,7 +11,8 @@ from fastapi import FastAPI
 
 from .config import get_settings
 from .llm import PROMPT_VERSION, LLMFailure, input_hash, summarize_with_llm
-from .schemas import AnomalyInput, SummaryMeta, SummaryResponse
+from .reports import upsert_csv
+from .schemas import AnomalyInput, ReportUpsertRequest, ReportUpsertResult, SummaryMeta, SummaryResponse
 from .template import build_template_summary
 
 log = logging.getLogger("analytics_api")
@@ -19,7 +20,7 @@ log = logging.getLogger("analytics_api")
 app = FastAPI(
     title="Analytics API (학습용)",
     version="0.1.0",
-    description="이상 감지 결과를 LLM(또는 규칙 기반 템플릿)으로 요약한다. 계산·판정은 하지 않는다.",
+    description="이상 감지 결과를 LLM(또는 규칙 기반 템플릿)으로 요약하고, 리포트 행을 CSV로 저장한다. 계산·판정은 하지 않는다.",
 )
 
 
@@ -54,3 +55,9 @@ def _template(data: AnomalyInput, reason: str, usage: dict | None = None,
     meta = SummaryMeta(source="template", fallback_reason=reason, prompt_version=PROMPT_VERSION,
                        input_hash=input_hash(data), provider=provider if usage else None, **(usage or {}))
     return SummaryResponse(summary=build_template_summary(data), meta=meta)
+
+
+@app.post("/v1/reports/csv", response_model=ReportUpsertResult, tags=["reports"])
+def save_report_csv(req: ReportUpsertRequest) -> ReportUpsertResult:
+    """리포트 시트 1개의 행을 CSV 파일에 덮어쓰기(키 기준 upsert)한다. Google Sheets 대신 쓰는 경로."""
+    return upsert_csv(req)

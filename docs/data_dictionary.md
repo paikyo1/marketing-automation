@@ -141,6 +141,10 @@ erDiagram
 | `ops.ai_summaries` | AI 요약 요청 기록: 보낸 입력(`llm_input`), 요약 JSON, 출처(`llm`/`template`/`sql_template`), 대체 이유, 모델, 토큰, 추정 비용 (Phase 7) | 요청 1회 (일 × 캠페인) | PK `summary_id` | 이력. 재발송 시 새 행 |
 | `ops.v_llm_usage_daily` (VIEW) | 일별·출처별·모델별 요청 수, LLM 호출 수, 토큰, 추정 비용 (Phase 7) | 일 × 출처 × 모델 | - | 뷰 |
 
+| `mart.v_report_daily_summary` 외 3개 (VIEW) | 리포트 시트 4종(Daily Summary, Channel / Campaign Performance, Anomaly Alerts)의 행. 첫 열 `row_key`(복합 키 문자열) (Phase 8) | 시트별 (일 / 일 × 채널 / 일 × 캠페인 / 알림) | `row_key` | 뷰. 시트·CSV에서 `row_key` 기준 덮어쓰기 |
+
+`mart.report_sheets(run_date, days)`: 기준일부터 거슬러 `days`일 구간의 시트 4개를 시트당 1행(`columns` 열 순서, `rows` json 배열)으로 돌려준다. 열 정의: [sheets_report.md](sheets_report.md)
+
 `ops.v_pending_slack_alerts`에는 Phase 7에서 `llm_input` 컬럼(LLM에 보낼 수 있는 필드만 고른 JSON)이 추가됐다. 필드 목록: [api_specification.md §7](api_specification.md)
 
 ## 적재 함수

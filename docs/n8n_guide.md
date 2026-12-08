@@ -340,6 +340,31 @@ flowchart LR
 - **한 출력에 두 노드 연결**: `Slack 메시지 생성`의 출력이 `AI 요약 기록`과 `Slack 전송` 두 곳으로 간다. 실행 순서 v1에서는 **위쪽(y가 작은) 노드부터** 실행되므로 기록 노드를 위에 두었다. Slack 전송이 실패해 `전송 실패 처리`가 실행을 멈춰도 요약 기록은 이미 남아 있다.
 - **Query Parameters에 JSON 넘기기**: 쉼표가 들어간 JSON 문자열은 `{{ [ JSON.stringify($json.ai_record), $execution.id ] }}`처럼 **배열**로 넘긴다. 쉼표로 구분한 문자열로 넘기면 JSON이 쪼개진다.
 
+## 2-9. 리포트 갱신 WF3 (Phase 8)
+
+WF0이 `이상 감지·알림` 다음에 `리포트 갱신`(Execute Workflow → WF3)을 호출한다. 개념·Google 설정은 [sheets_report.md](sheets_report.md).
+
+```mermaid
+flowchart LR
+    D["리포트 데이터<br/>Postgres"] --> C["CSV 저장<br/>HTTP Request"]
+    D --> I{"Sheets 사용?<br/>IF"}
+    I -- true --> R["시트별 행 ×4<br/>Code"] --> G["Sheets ×4<br/>Google Sheets"]
+```
+
+| 노드 | 설정 | 하는 일 |
+|---|---|---|
+| 리포트 데이터 | Postgres, `SELECT sheet, key_column, columns, row_count, rows FROM mart.report_sheets($1::date, $2::int)`, Query Parameters `{{ [ $json.run_date, $json.window_days ] }}` | 시트 4개 = item 4개. 각 item의 `rows`가 그 시트의 행 배열 |
+| CSV 저장 | HTTP Request, POST `http://analytics_api:8001/v1/reports/csv`, Body = item 그대로(JSON) | item마다 1번(시트마다 1번) 호출 → `output/reports/*.csv` |
+| Sheets 사용? | IF, 조건 `{{ $env.GOOGLE_SHEETS_ENABLED === 'true' && !!$env.GOOGLE_SHEETS_SPREADSHEET_ID }}` is true | false면 그 뒤 노드가 실행되지 않는다(외부 전송 없음) |
+| (시트) 행 | Code, `$input.all().find(i => i.json.sheet === '...').json.rows.map(row => ({ json: row }))` | 배열 1개를 **행 1개 = item 1개**로 펼친다 |
+| Sheets (시트) | Google Sheets, Credential = Service Account, Operation **Append or Update Row**, Document By ID `{{ $env.GOOGLE_SHEETS_SPREADSHEET_ID }}`, Sheet By Name, Mapping **Map Automatically**, Column to match on `row_key`, Options → Cell Format = **Let n8n format (RAW)**, Settings → Retry On Fail 3회 | 키가 같으면 덮어쓰고 없으면 추가. 시트가 비어 있으면 첫 item의 키 순서로 머리글을 만든다 |
+
+- **item과 배열**: n8n 노드는 item마다 실행된다. 시트 행(배열)을 한 item에 담아 두면 HTTP 노드는 시트당 1번 호출된다(CSV 일괄 저장). Sheets 노드는 item 1개를 행 1개로 쓰므로 Code 노드로 펼친다.
+- **Sheets 노드가 item마다 API를 부르지 않는 이유**: Append or Update는 시트를 1번 읽고, 수정할 행은 1번의 일괄 수정(batchUpdate), 새 행은 1번의 추가로 보낸다. 그래서 쿼터(분당 60회)를 거의 쓰지 않는다.
+- **왜 RAW인가**: 기본값(Let Google Sheets format)은 `2026-11-10`을 날짜로 바꿔 저장하고, 노드는 키를 서식 없는 값(날짜 일련번호)으로 읽어 와 비교한다 → 키가 영원히 일치하지 않아 실행마다 행이 추가된다([sheets_report.md §1-2](sheets_report.md)).
+- **시트 이름을 Expression으로 하나의 노드에 넣지 않은 이유**: Append or Update는 시트 이름·키 열을 **첫 item 기준으로 한 번만** 읽는다. 시트마다 노드를 따로 둔다.
+- **IF 노드 대신 Credential을 빼면 안 되나**: n8n 3.x는 없는 Credential을 참조하는 노드가 있으면 게시를 거부한다. 그래서 키가 없으면 `n8n_setup.py`가 빈 Credential을 만들고, 실행 여부는 IF로 정한다.
+
 ## 3. 워크플로우 등록 방법
 
 ### 방법 A: 스크립트로 import (빠름)

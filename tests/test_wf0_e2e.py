@@ -108,6 +108,7 @@ def test_orchestrator_summary(normal_runs):
     summary = node_output(execution, "실행 결과")
     assert sorted(r["source"] for r in summary) == sorted(SOURCES)
     assert "이상 감지·알림" in run_data(execution)
+    assert "리포트 갱신" in run_data(execution)          # Phase 8: WF3 (CSV)
 
 
 # --- 장애 ---------------------------------------------------------------------
