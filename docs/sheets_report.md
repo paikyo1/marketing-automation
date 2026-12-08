@@ -170,7 +170,7 @@ flowchart LR
 | `tests/test_wf0_e2e.py` | WF0이 `리포트 갱신`까지 실행 | 없음 |
 
 Google Sheets 경로는 자동 테스트하지 않는다(실제 계정·외부 전송 필요). `test_wf3_e2e.py`는 테스트 사본의 `Sheets 사용?` 조건을 false로 고정해 `.env`와 상관없이 시트로 보내지 않는다.
-단, `test_wf0_e2e.py`는 **게시된 운영 WF3**를 호출하므로 Sheets를 켠 상태에서 실행하면 실제 시트도 갱신된다(같은 Mock 데이터를 키 기준으로 덮어쓰므로 중복은 생기지 않는다).
+`test_wf0_e2e.py`는 **게시된 운영 WF3**를 호출한다. Phase 9부터는 사본이 WF3에 `csv_only=true`를 넘기므로(`tests/n8n_cli.py`의 `report_csv_only`) Sheets를 켠 상태에서도 시트로 보내지 않는다. WF4 Webhook E2E도 `csv_only=true`로 부른다.
 
 ### 실제 연결 확인 (2026-12-08)
 

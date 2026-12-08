@@ -8,7 +8,7 @@
 import pytest
 
 from conftest import connect
-from n8n_cli import execute, import_copy, mock, n8n_running, node_output
+from n8n_cli import execute, import_copy, mock, n8n_running, node_output, report_csv_only
 from test_wf0_e2e import max_run_id, runs_after
 
 TEST_WF_ID = "WF0E2ETest000002"
@@ -31,7 +31,7 @@ def dq_runs_after(run_id: int) -> dict:
 def run(run_date: str) -> dict:
     mock("DELETE", "/mock/faults")
     mock("DELETE", "/mock/slack/messages")
-    import_copy("wf0_daily_pipeline.json", TEST_WF_ID, run_date)
+    import_copy("wf0_daily_pipeline.json", TEST_WF_ID, run_date, patch=report_csv_only)
     before = max_run_id()
     execution = execute(TEST_WF_ID)
     runs_after(before, wait_for_finish=30)  # 실패 처리는 Error Workflow가 비동기로 한다
@@ -82,11 +82,18 @@ def test_error_fails_runs_and_alerts(fail_run):
 
 
 def test_error_day_is_marked_missing_and_detection_holds(fail_run):
+    # 마지막 시도는 실패. status는 '그 날짜를 포함한 성공 실행'이 예전에 있었는지에 따라 갈린다:
+    #   없으면 failed(누락), 있으면 ok(core에 남은 값은 그 성공 실행의 결과라 유효).
+    #   scripts/seed_demo_data.py가 9/1~를 수집한 DB에서는 ok가 맞다 (troubleshooting #36)
     with connect("etl") as conn:
-        status = dict(conn.execute("""
-            SELECT source, status FROM mart.mart_pipeline_daily_status WHERE stat_date = '2026-09-02'
-        """).fetchall())
-    assert status == {"google_ads": "failed", "meta_ads": "failed", "store_orders": "failed"}
+        rows = conn.execute("""
+            SELECT source, status, last_run_status, last_success_run_id
+              FROM mart.mart_pipeline_daily_status WHERE stat_date = '2026-09-02'
+        """).fetchall()
+    assert len(rows) == 3
+    for source, status, last_run_status, last_success in rows:
+        assert last_run_status == "failed", source
+        assert status == ("failed" if last_success is None else "ok"), source
     # WF0은 계속 진행해 WF2를 호출했지만, 평가할 소스가 없다
     assert "품질 경고 조회" in fail_run["execution"]["data"]["resultData"]["runData"]
     assert node_output(fail_run["execution"], "품질 경고 조회") == []

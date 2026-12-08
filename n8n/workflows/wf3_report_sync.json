@@ -58,6 +58,10 @@
             {
               "name": "window_days",
               "type": "number"
+            },
+            {
+              "name": "csv_only",
+              "type": "boolean"
             }
           ]
         }
@@ -89,6 +93,12 @@
               "name": "window_days",
               "type": "number",
               "value": "={{ $json.window_days || 7 }}"
+            },
+            {
+              "id": "d3",
+              "name": "csv_only",
+              "type": "boolean",
+              "value": "={{ $json.csv_only === true }}"
             }
           ]
         },
@@ -165,7 +175,7 @@
           "conditions": [
             {
               "id": "c1",
-              "leftValue": "={{ $env.GOOGLE_SHEETS_ENABLED === 'true' && !!$env.GOOGLE_SHEETS_SPREADSHEET_ID }}",
+              "leftValue": "={{ $env.GOOGLE_SHEETS_ENABLED === 'true' && !!$env.GOOGLE_SHEETS_SPREADSHEET_ID && !$('기준일 계산').first().json.csv_only }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -185,7 +195,7 @@
         880,
         120
       ],
-      "notes": "GOOGLE_SHEETS_ENABLED=true + 시트 ID가 있을 때만",
+      "notes": "GOOGLE_SHEETS_ENABLED=true, 시트 ID 있음, csv_only 아님",
       "notesInFlow": true,
       "id": "7d57d3ce-eb17-52d3-bf55-d0c97e09e9eb"
     },

@@ -1,0 +1,276 @@
+{
+  "id": "WF4ReportHook001",
+  "name": "WF4 리포트 요청 (Webhook)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "report-request",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "리포트 요청",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "61f96d76-a803-5b57-937e-2e81b3c6f064",
+      "webhookId": "eed672e3-99fe-594e-b293-3022db0f0f52",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "reportWebhook001",
+          "name": "Report Webhook Token"
+        }
+      },
+      "notes": "POST /webhook/report-request (X-Report-Token)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 요청 본문 검증. 허용 필드만 받고, 값이 이상하면 400으로 돌려보낸다 (WF3를 호출하지 않음)\n// body: { \"run_date\": \"YYYY-MM-DD\"(필수), \"window_days\": 1~31(기본 7), \"csv_only\": true|false(기본 false) }\nconst body = $json.body;\nconst errors = [];\nif (body === null || typeof body !== 'object' || Array.isArray(body)) {\n  return [{ json: { valid: false, errors: ['JSON 객체 본문이 필요합니다'] } }];\n}\nconst allowed = ['run_date', 'window_days', 'csv_only'];\nconst unknown = Object.keys(body).filter((k) => !allowed.includes(k));\nif (unknown.length) errors.push(`알 수 없는 필드: ${unknown.join(', ')}`);\n\nconst today = $now.setZone('Asia/Seoul').startOf('day');\nconst runDate = body.run_date;\nif (typeof runDate !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(runDate)) {\n  errors.push('run_date는 YYYY-MM-DD 문자열이어야 합니다');\n} else {\n  const d = DateTime.fromISO(runDate, { zone: 'Asia/Seoul' });\n  if (!d.isValid) errors.push(`run_date가 올바른 날짜가 아닙니다: ${runDate}`);\n  else if (d > today) errors.push('run_date는 오늘(KST) 이후일 수 없습니다');\n  else if (d < DateTime.fromISO('2020-01-01', { zone: 'Asia/Seoul' })) errors.push('run_date는 2020-01-01 이후여야 합니다');\n}\n\nconst windowDays = body.window_days ?? 7;\nif (!Number.isInteger(windowDays) || windowDays < 1 || windowDays > 31) {\n  errors.push('window_days는 1~31 정수여야 합니다');\n}\nconst csvOnly = body.csv_only ?? false;\nif (typeof csvOnly !== 'boolean') errors.push('csv_only는 true/false여야 합니다');\n\nreturn [{ json: errors.length\n  ? { valid: false, errors }\n  : { valid: true, run_date: runDate, window_days: windowDays, csv_only: csvOnly } }];\n"
+      },
+      "name": "요청 검증",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "a431b3a8-2f49-59f9-9e5b-484b004dd550"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "v1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "요청 유효?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "e417232e-274c-5fd6-8915-6c16669b110a"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "WF3ReportSync001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $json.run_date }}",
+            "window_days": "={{ $json.window_days }}",
+            "csv_only": "={{ $json.csv_only }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "window_days",
+              "displayName": "window_days",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            },
+            {
+              "id": "csv_only",
+              "displayName": "csv_only",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "name": "리포트 갱신",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        660,
+        -100
+      ],
+      "id": "58556b4e-2a95-540e-bd25-bd4754d37d94",
+      "notes": "WF3: CSV (+ Google Sheets)",
+      "notesInFlow": true,
+      "onError": "continueErrorOutput",
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'completed', run_date: $('요청 검증').first().json.run_date, window_days: $('요청 검증').first().json.window_days, csv: 'output/reports/*.csv', sheets: ($env.GOOGLE_SHEETS_ENABLED === 'true' && !!$env.GOOGLE_SHEETS_SPREADSHEET_ID && !$('요청 검증').first().json.csv_only) ? 'updated' : 'skipped', execution_id: $execution.id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "name": "성공 응답",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        900,
+        -180
+      ],
+      "id": "24357dfb-cd1c-5fd8-8f7e-e7114b15a656",
+      "notes": "200",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'failed', run_date: $('요청 검증').first().json.run_date, error: 'WF3 리포트 갱신이 실패했습니다. n8n 실행 기록과 WF9 알림을 확인하세요.', execution_id: $execution.id }) }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "name": "실패 응답",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        900,
+        -20
+      ],
+      "id": "d30d6faa-e3f1-50e7-b6bc-79420f5f8311",
+      "notes": "500",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'invalid_request', errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "name": "잘못된 요청 응답",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        660,
+        120
+      ],
+      "id": "c4a4c982-0540-5116-9c45-cd875384a234",
+      "notes": "400",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "리포트 요청": {
+      "main": [
+        [
+          {
+            "node": "요청 검증",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "요청 검증": {
+      "main": [
+        [
+          {
+            "node": "요청 유효?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "요청 유효?": {
+      "main": [
+        [
+          {
+            "node": "리포트 갱신",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "잘못된 요청 응답",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "리포트 갱신": {
+      "main": [
+        [
+          {
+            "node": "성공 응답",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "실패 응답",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul",
+    "errorWorkflow": "WF9ErrorAlert001"
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

@@ -25,6 +25,9 @@ CREATE ROLE n8n              LOGIN PASSWORD :'n8n_pw';
 ALTER DATABASE marketing OWNER TO marketing_etl;
 REVOKE ALL ON DATABASE marketing FROM PUBLIC;
 GRANT CONNECT ON DATABASE marketing TO marketing_reader;
+-- 읽기 전용 계정은 세션 기본값도 읽기 전용 + 쿼리 시간 제한 (Phase 9, MCP 서버의 두 번째 방어선)
+ALTER ROLE marketing_reader SET default_transaction_read_only = on;
+ALTER ROLE marketing_reader SET statement_timeout = '10s';
 
 -- n8n 메타데이터 DB: 업무 데이터와 분리
 CREATE DATABASE n8n OWNER n8n;

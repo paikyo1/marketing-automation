@@ -15,7 +15,7 @@
 | 6 | KPI 마트 전체 + 정합성 검증 + 격리 | 광고 KPI 해석, 기여 매출 vs 실매출, 누락과 0 구분 | 검증 리포트, pytest / SQL 테스트 | ✅ |
 | 7 | `analytics_api` LLM 요약 + 템플릿 대체 | LLM API 요청 구조, 구조화 출력(JSON 스키마), 토큰·비용, 실패 처리, 데이터 최소화 | Key 없이 동작, **동의 후** 실제 호출 | ✅ (실제 호출은 동의 대기) |
 | 8 | Google Sheets(서비스 계정) + CSV 대체, 실제 Slack(선택) | Google Cloud 프로젝트, API 활성화, 서비스 계정, OAuth와의 차이, 쿼터 | **동의 후** 연결, 중복 행 없음 | ✅ CSV·WF3, 실제 Google Sheets 연결 확인 (실제 Slack은 선택·미연결) |
-| 9 | MCP 서버 + Webhook Trigger 리포트 요청 | MCP 구조(tools), stdio 전송, 에이전트 도구 설계, Webhook Trigger | Claude에서 자연어 질의 데모 | ⬜ |
+| 9 | MCP 서버 + Webhook Trigger 리포트 요청 | MCP 구조(tools), stdio 전송, 에이전트 도구 설계, Webhook Trigger | Claude에서 자연어 질의 데모 | ✅ 읽기 전용 MCP 도구 4개 + WF4 리포트 요청 Webhook (Claude Code 연결은 사용자 승인 후) |
 | 10 | Z-score 비교, 카피 보조, (선택) 비동기 리포트 매체, 포트폴리오 문서·데모 | 통계 기반 이상 감지, 폴링 패턴 | README 데모, 포트폴리오 문서 | ⬜ |
 
 ## 2. 필수 vs 확장

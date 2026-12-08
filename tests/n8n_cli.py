@@ -86,3 +86,16 @@ def mock(method: str, path: str, body: dict | None = None, headers: dict | None 
                                  headers={**({"Content-Type": "application/json"} if data else {}), **(headers or {})})
     with urllib.request.urlopen(req, timeout=10) as resp:
         return json.load(resp)
+
+
+def report_csv_only(wf: dict) -> None:
+    """WF0 사본 patch: '리포트 갱신'(WF3 호출)에 csv_only=true를 넘긴다 → 테스트가 실제 Google 시트로 보내지 않는다.
+
+    WF0 사본이 부르는 WF3는 게시된 운영 버전이라, 사본 쪽에서 입력값으로 끄는 수밖에 없다 (Phase 9에서 추가한 입력).
+    """
+    node = next(n for n in wf["nodes"] if n["name"] == "리포트 갱신")
+    inputs = node["parameters"]["workflowInputs"]
+    inputs["value"]["csv_only"] = "={{ true }}"
+    if not any(s["id"] == "csv_only" for s in inputs["schema"]):
+        inputs["schema"].append({**inputs["schema"][0], "id": "csv_only", "displayName": "csv_only",
+                                 "type": "boolean"})
