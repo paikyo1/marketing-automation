@@ -6,6 +6,8 @@
 --   유의성(significance_z): 기준 기간 효율이 유지됐을 때의 기대 건수 대비 실제 건수의 z 값
 --                           (z = (실제 - 기대) / sqrt(기대))이 -significance_z 이하일 때만 판정한다.
 --                           규칙별 기대 건수 정의는 ops/002_anomaly_rules.sql 참고
+--   보류(Phase 6): mart.mart_pipeline_daily_status에서 평가일 상태가 'ok'인 소스만 평가하고,
+--                 보류된 소스의 기존 알림은 해제하지 않는다 (데이터가 없어서 못 본 것이지 정상이 된 것이 아님)
 --
 -- 반환: 평가한 캠페인 수, 현재 open 알림 수, 새로 생긴 알림 수, cleared로 바뀐 알림 수
 CREATE OR REPLACE FUNCTION mart.detect_anomalies(p_date date)
@@ -17,13 +19,19 @@ DECLARE
     v_open    integer;
     v_new     integer;
     v_cleared integer;
+    v_ready   text[];
 BEGIN
+    SELECT coalesce(array_agg(source), '{}') INTO v_ready
+      FROM mart.mart_pipeline_daily_status
+     WHERE stat_date = p_date AND status = 'ok';
+
     DROP TABLE IF EXISTS pg_temp._anomaly_eval;
     CREATE TEMP TABLE _anomaly_eval ON COMMIT DROP AS
     WITH cur AS (
         SELECT source, account_id, campaign_id, impressions, clicks, cost, conversions, conversion_value
           FROM core.fact_ad_performance
          WHERE stat_date = p_date
+           AND source = ANY (v_ready)
     ),
     base AS (
         SELECT source, account_id, campaign_id,
@@ -166,6 +174,7 @@ BEGIN
        SET status = 'cleared', last_evaluated_at = now()
      WHERE a.stat_date = p_date
        AND a.status = 'open'
+       AND a.source = ANY (v_ready)
        AND NOT EXISTS (SELECT 1 FROM _anomaly_hit h
                         WHERE h.source = a.source AND h.account_id = a.account_id
                           AND h.campaign_id = a.campaign_id AND h.metric = a.metric);

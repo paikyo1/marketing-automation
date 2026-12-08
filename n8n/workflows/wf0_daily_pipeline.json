@@ -327,7 +327,7 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT DISTINCT ON (source) source, status, run_id, rows_fetched, rows_loaded, error_message\n  FROM ops.pipeline_runs\n WHERE workflow = 'wf1_ingest' AND run_date = $1::date\n ORDER BY source, run_id DESC;",
+        "query": "SELECT DISTINCT ON (source) source, status, dq_status, run_id, rows_fetched, rows_loaded,\n       rows_quarantined, error_message\n  FROM ops.pipeline_runs\n WHERE workflow = 'wf1_ingest' AND run_date = $1::date\n ORDER BY source, run_id DESC;",
         "options": {
           "queryReplacement": "={{ [ $('기준일 계산').first().json.run_date ] }}"
         }
@@ -349,6 +349,78 @@
       "notes": "소스별 마지막 실행 상태",
       "notesInFlow": true,
       "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- 이번 기준일 소스별 마지막 성공 실행의 실패한 검사 (warn만 남는다: error면 실행이 실패했으므로)\nSELECT r.source, r.run_id, r.run_date::text AS run_date, d.check_name, d.actual, d.details\n  FROM (SELECT DISTINCT ON (source) source, run_id, run_date, status\n          FROM ops.pipeline_runs\n         WHERE workflow = 'wf1_ingest' AND run_date = $1::date\n         ORDER BY source, run_id DESC) r\n  JOIN ops.data_quality_results d ON d.run_id = r.run_id\n WHERE r.status = 'success' AND NOT d.passed\n ORDER BY r.source, d.check_name;",
+        "options": {
+          "queryReplacement": "={{ [ $('기준일 계산').first().json.run_date ] }}"
+        }
+      },
+      "id": "44085727-7d62-5033-8e0b-85baf0eba129",
+      "name": "품질 경고 조회",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1760,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "경고 없으면 0 item → 여기서 끝",
+      "notesInFlow": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 품질 경고(검사 실패 warn) 목록으로 Slack 메시지를 만든다. 경고가 없으면 앞 노드가 item 0개라 실행되지 않는다.\nconst rows = $input.all().map((item) => item.json).filter((r) => r.check_name);\nif (!rows.length) return [];\nconst runDate = $('기준일 계산').first().json.run_date;\nconst LABEL = {\n  quarantined_rows: '격리된 행',\n  campaign_date_gaps: '캠페인 날짜 공백',\n  stale_rows: '이번 수집에서 갱신되지 않은 행',\n  payload_duplicate_keys: '응답 안 중복 키',\n};\nconst fmtDetails = (d) => {\n  if (!Array.isArray(d)) return '';\n  const shown = d.slice(0, 3).map((x) => (typeof x === 'object' ? `${x.key} ${x.detail ?? x.rule}` : x));\n  return ` — ${shown.join(', ')}${d.length > 3 ? ` 외 ${d.length - 3}건` : ''}`;\n};\nconst lines = rows.map((r) => `• *${r.source}* ${LABEL[r.check_name] ?? r.check_name} ${r.actual}건${fmtDetails(r.details)}`);\nconst blocks = [\n  { type: 'header', text: { type: 'plain_text', text: `데이터 품질 경고 | ${runDate}` } },\n  { type: 'section', text: { type: 'mrkdwn', text: lines.join('\\n') } },\n  { type: 'context', elements: [{ type: 'mrkdwn', text: '해당 행을 빼고 적재·분석을 계속했습니다. 상세: ops.data_quality_results, ops.quarantine_records' }] },\n];\nreturn [{ json: { payload: { text: `[데이터 품질 경고] ${runDate} ${rows.length}건`, blocks } } }];\n"
+      },
+      "id": "ec69eb15-1caf-54d2-b677-06d55c65594e",
+      "name": "품질 경고 메시지",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "249b3145-440a-583f-a2f8-4858d1c3261c",
+      "name": "Slack 품질 경고",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2200,
+        0
+      ],
+      "notes": "성과 알림과 같은 Webhook",
+      "notesInFlow": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
     }
   ],
   "connections": {
@@ -434,6 +506,39 @@
         [
           {
             "node": "실행 파라미터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 결과": {
+      "main": [
+        [
+          {
+            "node": "품질 경고 조회",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "품질 경고 조회": {
+      "main": [
+        [
+          {
+            "node": "품질 경고 메시지",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "품질 경고 메시지": {
+      "main": [
+        [
+          {
+            "node": "Slack 품질 경고",
             "type": "main",
             "index": 0
           }

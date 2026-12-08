@@ -717,3 +717,146 @@ SELECT core.normalize_utm_source(' Instagram '), core.channel_group('meta', 'Pai
 5. 실행되지 않은 것은 Error Workflow로 알 수 없다(실패가 아니라 부재). 별도의 감시가 필요하다: "오늘 10:00까지 `pipeline_runs`에 성공 행이 없으면 알림" 같은 검사를 n8n 밖(예: 다른 스케줄러, 모니터링 서비스의 heartbeat)에서 해야 한다. 같은 n8n 안에서 감시하면 n8n이 꺼졌을 때 감시도 함께 꺼진다.
 6. Error Workflow의 실패에는 다시 Error Workflow가 실행되지 않는다(무한 반복 방지). 그래서 WF9는 단순하게 두고(Slack 전송에 Retry), 실행 기록 갱신을 알림보다 먼저 한다. 알림이 실패해도 `pipeline_runs`에는 `failed`가 남아 5번의 감시나 다음 날 확인으로 찾을 수 있다.
 </details>
+
+---
+
+## Phase 6. KPI 마트와 정합성 검증
+
+> 준비: `docker compose up -d --wait`, `docker compose exec postgres sh /ddl/apply_ddl.sh`, `.\.venv\Scripts\python.exe scripts\n8n_setup.py --workflows`
+> 참고 문서: [marketing_metrics.md](marketing_metrics.md), [data_quality.md](data_quality.md), [n8n_guide.md §2-7](n8n_guide.md)
+> SQL은 `docker compose exec postgres psql -U marketing_etl -d marketing`에서 실행한다. 데이터를 바꾸는 실습은 모두 `BEGIN … ROLLBACK`으로 감싼다.
+> 먼저 n8n UI에서 **WF0 일일 파이프라인**의 `run_date_override`를 `2026-11-14`로 두고 한 번, `2026-11-18`로 두고 한 번 실행해 둔다(11/8~11/18 적재).
+
+### 과제 6-1. 비율의 평균 vs 합계의 비율
+**목표**: 마트가 왜 분자·분모를 따로 합산하는지 숫자로 확인한다.
+
+```sql
+SELECT round(avg(roas), 3)                          AS avg_of_roas,
+       round(sum(conversion_value) / sum(cost), 3)  AS roas_of_sums
+  FROM mart.mart_daily_campaign_kpi
+ WHERE source = 'google_ads' AND stat_date BETWEEN '2026-11-08' AND '2026-11-14';
+```
+1. 두 값을 비교한다.
+2. 같은 기간의 `mart.mart_daily_channel_kpi`(channel = `google_ads`)에서 ROAS를 7일 합산하려면 어떻게 써야 하는지 SQL로 작성한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 결과: 평균 3.047, 합계의 비율 2.696. 평균이 13% 높다. ROAS가 높은 소액 캠페인(브랜드_검색)과 ROAS가 낮은 대형 캠페인(PMax)이 같은 무게로 평균되기 때문이다. 실제로 광고비 1원당 돌아온 매출은 2.696이다.
+- 2번:
+  ```sql
+  SELECT sum(conversion_value) / NULLIF(sum(cost), 0) AS roas_7d
+    FROM mart.mart_daily_channel_kpi
+   WHERE channel = 'google_ads' AND stat_date BETWEEN '2026-11-08' AND '2026-11-14';
+  ```
+  `avg(roas)`를 쓰면 같은 실수를 날짜 단위로 반복한다. 마트의 비율 컬럼은 "그 행 단위에서만" 의미가 있다.
+</details>
+
+### 과제 6-2. 격리를 직접 일으켜 보기
+**목표**: 규칙 위반 행 하나가 전체 적재를 막지 않는다는 것과, 격리 기록이 어떻게 남는지 확인한다.
+
+```sql
+BEGIN;
+INSERT INTO ops.pipeline_runs (workflow, source, run_date, window_start, window_end)
+VALUES ('exercise', 'google_ads', '2026-11-14', '2026-11-08', '2026-11-14') RETURNING run_id \gset
+-- 11/14 실행의 원본을 복사하면서 첫 행의 클릭 수를 터무니없이 바꾼다
+INSERT INTO raw.raw_google_ads (run_id, page_no, request_params, payload)
+SELECT :run_id, 1, '{}', jsonb_set(payload, '{results,0,metrics,clicks}', to_jsonb('99999999'::text))
+  FROM raw.raw_google_ads
+ WHERE run_id = (SELECT max(run_id) FROM ops.pipeline_runs
+                  WHERE source = 'google_ads' AND status = 'success' AND run_date = '2026-11-14');
+SELECT * FROM core.load_google_ads(:run_id);
+SELECT check_name, severity, passed, actual FROM ops.run_quality_checks(:run_id) WHERE NOT passed;
+SELECT record_key, rule, detail FROM ops.quarantine_records WHERE run_id = :run_id;
+ROLLBACK;
+```
+(`\gset`은 psql 명령이다. 직전 쿼리 결과의 컬럼을 `:run_id` 같은 변수로 저장한다.)
+
+1. 적재 함수의 반환값 4개를 해석한다.
+2. Phase 5까지의 적재 함수였다면 어떻게 됐을지 생각한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 반환: `49, 48, 7, 1` → 원본 49행 중 48행 적재, 1행 격리. 격리 기록은 `21000000001|2026-11-08`, `clicks_gt_impressions`, `클릭 99999999 > 노출 10760`.
+- 검사 결과는 `quarantined_rows`(warn) 하나뿐이다. 행 수 대사는 "48 + 1 = 49"로 맞는다. 11/8은 구간 첫날이라 캠페인 날짜 공백으로는 잡히지 않는다(공백은 첫날과 마지막 날 **사이**만 본다).
+- Phase 5까지는 CHECK 제약(`clicks <= impressions`)에 걸려 **INSERT 문 전체가 실패**했다. 그러면 49행 모두 적재되지 않고 실행도 실패한다. 행 1개의 오류가 7일 × 7캠페인 데이터를 모두 막는 셈이다.
+- n8n에서는 이 결과가 warn이라 실행은 성공하고, WF0 끝에서 품질 경고 메시지가 한 번 간다.
+</details>
+
+### 과제 6-3. 대사(reconciliation)가 적재 버그를 잡는가
+**목표**: "원본 대비 집계값" 검사가 무엇을 막아 주는지 확인한다.
+
+과제 6-2의 `ROLLBACK;` 앞에 다음 두 줄을 넣어 다시 실행한다. 적재 함수에 단위 변환 버그가 있어 한 행의 광고비가 100배로 들어갔다고 가정하는 것이다.
+```sql
+UPDATE core.fact_ad_performance SET cost = cost * 100
+ WHERE last_run_id = :run_id AND stat_date = '2026-11-14' AND campaign_id = '21000000001';
+SELECT check_name, passed, expected, actual FROM ops.run_quality_checks(:run_id) WHERE NOT passed;
+```
+
+<details>
+<summary>정답·해설</summary>
+
+- `cost_reconciliation`이 실패한다: 기대 16,924,888 vs 실제 30,051,496. 등급이 error이므로 `dq_status = 'fail'`이 되고, n8n에서는 `품질 판정` 노드가 throw → WF9가 실패를 기록하고 알린다. 그날은 이상 감지도 보류된다.
+- 이 검사는 적재 함수와 **별개로** raw를 다시 읽어 합계를 낸다. 같은 코드로 두 번 계산하면 같은 버그가 두 번 나오기 때문이다.
+- 이 검사가 없었다면 다음 단계의 이상 감지가 "광고비 +9,800%" 알림을 냈을 것이다. 데이터 오류가 성과 이상처럼 보이는 것을 앞 단계에서 막는다.
+</details>
+
+### 과제 6-4. 누락과 실제 0 구분하기
+**목표**: "값이 없다"를 네 가지로 나눠 본다.
+
+```sql
+SELECT stat_date, source, status, row_count, zero_spend_campaigns, dq_status
+  FROM mart.mart_pipeline_daily_status
+ WHERE stat_date IN ('2026-09-02', '2026-11-12', '2026-11-15', '2026-11-25')
+ ORDER BY stat_date, source;
+```
+1. 11/15 Google의 `zero_spend_campaigns`를 확인하고, 어떤 캠페인인지 찾아본다.
+2. 11/25가 `not_collected`인 이유와, 이 상태를 0으로 채워 보여 주면 어떤 일이 생길지 생각한다.
+3. 9/2는 행이 있는데도 `failed`다. 왜일까?
+
+<details>
+<summary>정답·해설</summary>
+
+- 1번: 11/15 Google은 `ok`이고 광고비 0원 캠페인이 1개다. `SELECT campaign_name FROM mart.mart_daily_campaign_kpi WHERE stat_date = '2026-11-15' AND cost = 0;` → 유튜브_브랜드인지도(S5, 집행 중단). 성공한 수집이 0을 보고했으므로 **실제 0**이다. 이상 감지에서도 guard로 제외된다.
+- 2번: 11/25를 구간에 포함한 실행이 없다(11/18까지만 실행). 0으로 채우면 대시보드에 "광고비 0원, 매출 0원"이 나오고, 이상 감지는 "광고비 -100%" 알림을 낸다. 사람은 광고 계정이 정지됐다고 오해할 수 있다. 실제 원인은 파이프라인이 그날을 안 돌았다는 것이다.
+- 3번: 9/2 실행의 구간(8/27~9/2) 중 5일이 비어 `missing_dates` error가 났다. 9/1, 9/2 행은 core에 적재됐지만 **그 실행 전체를 믿을 수 없다고 판정**했기 때문에 그날은 실패(누락)로 분류된다. 적재와 검증이 따로 커밋되는 구조라서, 값이 있다는 것만으로는 쓸 수 있는 데이터인지 알 수 없다. 상태 뷰가 그 판단을 대신한다.
+</details>
+
+### 과제 6-5. 품질 경고와 검증 실패 흐름 보기 (n8n UI)
+**목표**: warn과 error가 n8n에서 어떻게 다르게 흘러가는지 실행 기록으로 확인한다.
+
+1. Mock Slack 수신함을 비운다: `curl.exe -s -X DELETE http://127.0.0.1:8000/mock/slack/messages`
+2. WF0을 `run_date_override = 2026-11-14`로 실행하고 **Executions**에서 WF1 Meta 실행을 연다. `품질 검증` 노드의 출력(검사 9개)과 `품질 판정` 노드의 출력을 확인한다.
+3. Mock Slack 수신함(`http://localhost:8000/mock/slack/messages`)에서 품질 경고 메시지를 확인한다.
+4. 이번에는 `2026-09-02`로 바꿔 **CLI로** 실행한다(Error Workflow는 편집기에서 수동 실행한 실패에는 동작하지 않는다. 과제 5-2 참고).
+   ```powershell
+   docker compose exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=WF0DailyPipe0001
+   ```
+   이 명령은 저장된 기본값(어제)으로 실행된다. 9/2로 실행하려면 UI에서 `run_date_override`를 바꾸고 **저장·Publish**한 뒤 실행하고, 끝나면 원래대로(빈 값) 되돌려 다시 Publish한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 2번: Meta의 `품질 검증` 출력 중 `passed = false`는 `quarantined_rows`와 `campaign_date_gaps`이다. 11/14 실행은 구간이 11/8~11/14라 11/12가 구간 한가운데에 있어 공백으로도 잡힌다. `품질 판정` 출력은 `{dq_status: "warn", warnings: [...]}`.
+- 3번: `[데이터 품질 경고] 2026-11-14 2건` 메시지 하나. 소스별이 아니라 WF0 끝에서 한 번에 모은다.
+- 4번: 세 WF1 모두 `품질 판정` 노드에서 실패하고, WF9가 `[파이프라인 실패] ... 데이터 정합성 검증 실패: missing_dates(기대 7, 실제 2)` 메시지를 세 번 보낸다. WF0은 `On Error = Continue`라 끝까지 진행하지만, 품질 경고 조회는 0건이다. 실패는 경고가 아니라 실패 알림으로 이미 갔기 때문이다.
+- 작업 후 `run_date_override`를 되돌리지 않으면 매일 09:00 스케줄이 계속 9/2를 처리한다. 운영 워크플로우의 값을 바꾸는 실습은 사본(Duplicate)에서 하는 편이 안전하다.
+</details>
+
+### 생각해 볼 질문 6-6
+1. 검증 error가 나도 core에는 값이 남는다. 적재와 검증을 한 트랜잭션으로 묶어 실패 시 되돌리는 설계와 비교하면 장단점은?
+2. `quarantined_rows`를 warn이 아니라 error로 바꾸면 어떤 일이 생길까? 어떤 상황이라면 그게 맞을까?
+3. 격리된 행은 누가, 언제, 어떻게 처리해야 할까? 영원히 쌓아 둬도 될까?
+4. 매체 보고 전환 / 자사몰 주문 비율(`reported_to_store_ratio`)로 픽셀 누락을 자동으로 감지하려면 어떤 규칙이 필요할까?
+5. 오늘 실행이 검증 error로 실패했다. 어제 실행이 받아 둔 6일치 데이터는 `ok`로 남아 있다. 이 6일치를 믿어도 될까?
+
+<details>
+<summary>정답·해설</summary>
+
+1. 묶으면 core가 항상 "검증을 통과한 데이터"만 갖는 장점이 있다. 대신 무엇이 틀렸는지 보려면 raw에서 다시 계산해야 하고, n8n에서는 Postgres 노드 하나에 적재·검증을 다 넣어야 해서(노드마다 커밋) 흐름이 안 보인다. 이 프로젝트는 core에 남기되 상태 뷰로 "쓰면 안 되는 날"을 표시했다. 소비자가 상태 뷰를 무시하면 틀린 값을 쓸 수 있다는 것이 대가다. 그래서 마트·리포트·이상 감지가 모두 상태 뷰를 거치게 해야 한다.
+2. 행 하나만 틀려도 그 소스의 그날 데이터 전체가 보류된다. 매체 버그처럼 가끔 생기는 일로 리포트가 자주 멈춘다. 반대로 정산·과금처럼 **한 행도 빠지면 안 되는** 데이터(예: 주문 금액 합계를 회계에 넘김)라면 error가 맞다. 등급은 데이터의 쓰임새가 정한다.
+3. 원인별로 다르다. 매체 버그(S7)는 며칠 뒤 매체가 고친 값을 다시 보내면 재수집으로 해결된다. 그래서 격리 행은 "다음 재수집에서 같은 키가 정상으로 들어왔는가"로 해소 여부를 판단할 수 있다(해소 컬럼 추가). 규칙이 틀렸다면 규칙을 고치고 raw에서 다시 적재한다. 보관 기간을 정해(예: 90일) 지우고, 해소되지 않은 건만 담당자에게 주간 보고로 보낸다.
+4. 평소 비율(예: 직전 14일 중앙값)을 기준으로 오늘 비율이 크게 낮고(예: 50% 미만), **자사몰 주문 수는 평소 범위 안**일 때만 "측정 문제 의심"으로 알린다. 자사몰 주문도 함께 줄었다면 실제 성과 하락이다. 다만 전환 지연 때문에 어제 비율은 낮게 나오므로 2~3일 지난 날짜로 평가해야 하고, 이 Mock처럼 일별 변동이 크면 주 단위로 봐야 한다.
+5. 실패 원인에 따라 다르다. `missing_dates`처럼 **오늘 응답의 일부가 빠진** 경우라면 어제 받은 값은 그때 검증을 통과했으므로 믿을 수 있다(전환 지연만큼 덜 성숙했을 뿐). 반면 `cost_reconciliation`처럼 **적재 로직 버그**라면 어제 실행에도 같은 버그가 있었을 수 있다. 그래서 error의 종류에 따라 "최근 N일 재검증"을 다시 돌리는 절차가 필요하다. 지금 구현은 이 구분을 하지 않는다.
+</details>

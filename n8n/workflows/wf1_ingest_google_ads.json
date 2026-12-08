@@ -252,9 +252,9 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE ops.pipeline_runs\n   SET status = 'success', rows_fetched = $2, rows_loaded = $3, finished_at = now()\n WHERE run_id = $1::bigint\nRETURNING run_id, status, rows_fetched, rows_loaded, run_date::text AS run_date;",
+        "query": "UPDATE ops.pipeline_runs\n   SET status = 'success', rows_fetched = $2, rows_loaded = $3, finished_at = now()\n WHERE run_id = $1::bigint\nRETURNING run_id, status, rows_fetched, rows_loaded, rows_quarantined, dq_status, run_date::text AS run_date;",
         "options": {
-          "queryReplacement": "={{ [ $('응답 검증').first().json.run_id, $('응답 검증').first().json.rows_fetched, $json.facts_upserted ] }}"
+          "queryReplacement": "={{ [ $('응답 검증').first().json.run_id, $('응답 검증').first().json.rows_fetched, $('core 표준화').first().json.facts_upserted ] }}"
         }
       },
       "id": "9ec9ca58-a52f-5bf1-8ce3-77554c5cca0d",
@@ -262,7 +262,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.9,
       "position": [
-        1760,
+        2200,
         0
       ],
       "credentials": {
@@ -271,7 +271,7 @@
           "name": "Postgres marketing (ETL)"
         }
       },
-      "notes": "status = success",
+      "notes": "status = success (dq_status는 품질 검증이 기록)",
       "notesInFlow": true
     },
     {
@@ -287,7 +287,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.9,
       "position": [
-        1980,
+        2420,
         0
       ],
       "credentials": {
@@ -297,6 +297,49 @@
         }
       },
       "notes": "기준일 캠페인 KPI 미리보기",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM ops.run_quality_checks($1::bigint);",
+        "options": {
+          "queryReplacement": "={{ [ $('응답 검증').first().json.run_id ] }}"
+        }
+      },
+      "id": "d1b57e80-5e47-51bc-aabc-cca53a469e69",
+      "name": "품질 검증",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1760,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "검사마다 1 item → ops.data_quality_results",
+      "notesInFlow": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 정합성 검사 결과(검사마다 1 item)를 보고 진행 여부만 정한다. 판정 기준은 SQL(ops.run_quality_checks)에 있다.\n//   error 등급 실패 → throw → 이 워크플로우 실패 → Error Workflow(WF9)가 실행 기록을 failed로 바꾸고 알린다\n//   warn 등급 실패  → 진행. WF0이 마지막에 품질 경고로 모아 알린다\nconst checks = $input.all().map((item) => item.json);\nconst failed = checks.filter((c) => !c.passed);\nconst errors = failed.filter((c) => c.severity === 'error');\nif (errors.length) {\n  const text = errors.map((c) => `${c.check_name}(기대 ${c.expected}, 실제 ${c.actual})`).join(', ');\n  throw new Error(`데이터 정합성 검증 실패: ${text}`);\n}\nreturn [{\n  json: {\n    dq_status: failed.length ? 'warn' : 'pass',\n    warnings: failed.map((c) => ({ check: c.check_name, actual: c.actual })),\n  },\n}];\n"
+      },
+      "id": "0e74c473-8972-5f3f-a542-ab3096b07906",
+      "name": "품질 판정",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "notes": "error 실패 시 throw → WF9",
       "notesInFlow": true
     }
   ],
@@ -382,7 +425,7 @@
       "main": [
         [
           {
-            "node": "실행 기록 완료",
+            "node": "품질 검증",
             "type": "main",
             "index": 0
           }
@@ -405,6 +448,28 @@
         [
           {
             "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "품질 검증": {
+      "main": [
+        [
+          {
+            "node": "품질 판정",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "품질 판정": {
+      "main": [
+        [
+          {
+            "node": "실행 기록 완료",
             "type": "main",
             "index": 0
           }

@@ -10,6 +10,7 @@ from ..auth import require_bearer_token
 from ..config import MAX_RANGE_DAYS, Settings, get_settings
 from ..data_generator.campaigns import META_ACCOUNT_ID
 from ..data_generator.generator import DailyMetrics, generate_meta_ads
+from ..data_generator.scenarios import META_DEFECTS
 from ..errors import ApiError
 from ..params import AS_OF_QUERY, resolve_range
 from ..schemas.common import ERROR_RESPONSES, ErrorDetail
@@ -32,12 +33,16 @@ def _to_row(m: DailyMetrics) -> MetaInsightRow:
     values = ([MetaAction(action_type=t, value=f"{m.conversions_value:.2f}") for t in PURCHASE_TYPES]
               if conv else None)
     c = m.campaign
-    return MetaInsightRow(
+    row = MetaInsightRow(
         account_id=f"act_{META_ACCOUNT_ID}", campaign_id=c.id, campaign_name=c.name, objective=c.channel_type,
         date_start=m.date.isoformat(), date_stop=m.date.isoformat(),
         impressions=str(m.impressions), clicks=str(m.clicks), spend=str(m.cost_krw),
         actions=actions or None, action_values=values,
     )
+    for d in META_DEFECTS:  # 데이터 결함 시나리오(S7): 응답 값만 틀리게 만든다
+        if d.date == m.date and d.campaign_id == c.id:
+            setattr(row, d.field, str(round(int(getattr(row, d.base_field)) * d.factor)))
+    return row
 
 
 # --- 커서 -------------------------------------------------------------------

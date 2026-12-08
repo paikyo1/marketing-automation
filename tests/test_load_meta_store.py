@@ -61,8 +61,8 @@ def load(conn, source: str, payloads: list[dict]) -> tuple:
 # --- Meta ---------------------------------------------------------------------
 def test_meta_all_pages_loaded(etl, pages):
     assert len(pages["meta"]) == 3
-    _, (rows, facts, camps) = load(etl, "meta_ads", pages["meta"])
-    assert (rows, facts, camps) == (28, 28, 4)
+    _, (rows, facts, camps, quarantined) = load(etl, "meta_ads", pages["meta"])
+    assert (rows, facts, camps, quarantined) == (28, 28, 4, 0)
 
 
 def test_meta_standardization(etl, pages):
@@ -97,14 +97,14 @@ def test_meta_missing_actions_is_zero(etl):
 # --- 자사몰 ----------------------------------------------------------------------
 def test_orders_all_pages_loaded(etl, pages):
     total = pages["orders"][0]["pagination"]["total_count"]
-    _, (rows, upserted, dup) = load(etl, "store_orders", pages["orders"])
+    _, (rows, upserted, dup, _) = load(etl, "store_orders", pages["orders"])
     assert rows == upserted == total and dup == 0
 
 
 def test_orders_duplicate_across_pages_kept_once(etl, pages):
     first = pages["orders"][0]
     overlapped = {**first, "orders": first["orders"][-5:]}  # 페이지 경계에서 5건이 다시 온 상황
-    _, (rows, upserted, dup) = load(etl, "store_orders", [first, overlapped])
+    _, (rows, upserted, dup, _) = load(etl, "store_orders", [first, overlapped])
     assert dup == 5 and upserted == len(first["orders"])
 
 

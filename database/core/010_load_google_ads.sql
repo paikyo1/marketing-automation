@@ -11,22 +11,26 @@
 --   - 자연키(source, account_id, campaign_id, stat_date) 기준 ON CONFLICT DO UPDATE
 --   - 같은 run 안에 같은 키가 두 번 나오면 ON CONFLICT가 "같은 행을 두 번 수정" 오류를 내므로
 --     DISTINCT ON으로 먼저 1행으로 만든다 (페이지가 겹치는 경우 대비, 뒤 페이지 우선)
-CREATE OR REPLACE FUNCTION core.load_google_ads(p_run_id bigint)
-RETURNS TABLE (rows_in_payload integer, facts_upserted integer, campaigns_upserted integer)
+-- 반환 컬럼을 바꾸면 CREATE OR REPLACE가 거부하므로(반환 타입 변경 불가) 먼저 지운다
+DROP FUNCTION IF EXISTS core.load_google_ads(bigint);
+CREATE FUNCTION core.load_google_ads(p_run_id bigint)
+RETURNS TABLE (rows_in_payload integer, facts_upserted integer, campaigns_upserted integer,
+               rows_quarantined integer)
 LANGUAGE plpgsql
 AS $$
 DECLARE
     v_rows  integer;
     v_facts integer;
     v_camps integer;
+    v_quar  integer;
 BEGIN
     SELECT coalesce(sum(jsonb_array_length(g.payload -> 'results')), 0)
       INTO v_rows
       FROM raw.raw_google_ads g
      WHERE g.run_id = p_run_id;
 
-    DROP TABLE IF EXISTS pg_temp._stg_google_ads;
-    CREATE TEMP TABLE _stg_google_ads ON COMMIT DROP AS
+    DROP TABLE IF EXISTS pg_temp._stg_ad;
+    CREATE TEMP TABLE _stg_ad ON COMMIT DROP AS
     SELECT DISTINCT ON (account_id, campaign_id, stat_date)
            (r -> 'segments' ->> 'date')::date                        AS stat_date,
            r -> 'customer' ->> 'id'                                  AS account_id,
@@ -44,6 +48,9 @@ BEGIN
      WHERE g.run_id = p_run_id
      ORDER BY account_id, campaign_id, stat_date, g.page_no DESC;
 
+    -- 규칙 위반 행은 격리하고 임시 테이블에서 뺀다 (Phase 6). 나머지만 dim/fact에 반영
+    v_quar := core.quarantine_invalid_ad_rows(p_run_id, 'google_ads');
+
     -- 차원 먼저 (fact가 FK로 참조)
     INSERT INTO core.dim_campaigns AS d
            (source, account_id, campaign_id, campaign_name, channel_type, status,
@@ -51,7 +58,7 @@ BEGIN
     SELECT 'google_ads', account_id, campaign_id,
            max(campaign_name), max(channel_type), max(status),
            min(stat_date), max(stat_date)
-      FROM _stg_google_ads
+      FROM _stg_ad
      GROUP BY account_id, campaign_id
     ON CONFLICT (source, account_id, campaign_id) DO UPDATE SET
            campaign_name   = EXCLUDED.campaign_name,
@@ -67,7 +74,7 @@ BEGIN
             conversions, conversion_value, last_run_id)
     SELECT stat_date, 'google_ads', account_id, campaign_id, impressions, clicks, cost,
            conversions, conversion_value, p_run_id
-      FROM _stg_google_ads
+      FROM _stg_ad
     ON CONFLICT (source, account_id, campaign_id, stat_date) DO UPDATE SET
            impressions      = EXCLUDED.impressions,
            clicks           = EXCLUDED.clicks,
@@ -78,7 +85,7 @@ BEGIN
            updated_at       = now();
     GET DIAGNOSTICS v_facts = ROW_COUNT;
 
-    RETURN QUERY SELECT v_rows, v_facts, v_camps;
+    RETURN QUERY SELECT v_rows, v_facts, v_camps, v_quar;
 END;
 $$;
 

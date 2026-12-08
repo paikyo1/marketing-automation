@@ -65,7 +65,7 @@ flowchart LR
 | 5 | raw 적재 | n8n Postgres | `raw.*` (payload jsonb, run_id) | - |
 | 6 | 표준화 | SQL | `core.fact_ad_performance`, `core.fact_orders`, `core.dim_campaigns` | 규칙 위반 행 → `ops.quarantine_records` |
 | 7 | KPI 집계 | SQL | `mart.mart_daily_*_kpi` | - |
-| 8 | 정합성 검증 | SQL (+ pytest로 로직 검증) | `ops.data_quality_results` | 실패 시 리포팅 단계 보류·알림 |
+| 8 | 정합성 검증 | SQL `ops.run_quality_checks` (+ pytest) | `ops.data_quality_results`, `pipeline_runs.dq_status` | error → 실행 실패(WF9 알림), 그날 이상 감지 보류 / warn → 진행, Slack 품질 경고 |
 | 9 | 이상 감지 | SQL | `mart.mart_anomaly_alerts` | - |
 | 10 | 요약 생성 | analytics_api | 구조화 JSON 요약 | LLM 실패 / Key 없음 → 템플릿 요약 |
 | 11 | 리포트 갱신 | n8n Sheets / analytics_api CSV | 시트 4종 또는 CSV | CSV 대체 |

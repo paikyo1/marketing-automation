@@ -6,7 +6,7 @@
 from fastapi import APIRouter
 
 from ..data_generator.campaigns import GOOGLE_CAMPAIGNS, META_CAMPAIGNS
-from ..data_generator.scenarios import GOOGLE_SCENARIOS, META_SCENARIOS, Scenario
+from ..data_generator.scenarios import GOOGLE_SCENARIOS, META_DEFECTS, META_SCENARIOS, Scenario
 
 router = APIRouter(prefix="/mock", tags=["mock-meta"])
 
@@ -34,4 +34,9 @@ def list_scenarios() -> dict:
         "google_ads": [_describe(s, names) for s in GOOGLE_SCENARIOS],
         "meta_ads": [_describe(s, names) for s in META_SCENARIOS],
         "store": [{"id": "S1_promo_black_friday", "description": "11/20~11/30 주문 수 ×1.35, 전 상품 10% 할인"}],
+        # 성과 변화가 아니라 응답 데이터 자체가 틀린 경우 (정합성 검증·격리 대상)
+        "data_defects": [{"id": d.id, "title": d.title, "description": d.description, "source": "meta_ads",
+                          "date": d.date.isoformat(), "campaign": {"id": d.campaign_id, "name": names[d.campaign_id]},
+                          "rule": f"{d.field} = {d.base_field} × {d.factor}", "expected_rule": d.expected_rule}
+                         for d in META_DEFECTS],
     }

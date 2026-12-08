@@ -99,3 +99,32 @@ S6_META_PIXEL_DROP = Scenario(
 
 # 프로모션(S1)은 회사 전체 행사라 Meta 캠페인에도 똑같이 적용된다
 META_SCENARIOS: tuple[Scenario, ...] = (GOOGLE_SCENARIOS[0], S6_META_PIXEL_DROP)
+
+
+@dataclass(frozen=True)
+class DataDefect:
+    """성과 변화가 아니라 '응답 데이터가 틀린' 경우. 정합성 검증·격리(Phase 6)의 정답지.
+
+    응답을 만들 때 해당 행의 필드를 덮어쓴다. 생성기 값 자체는 바꾸지 않는다.
+    """
+    id: str
+    title: str
+    description: str
+    date: date
+    campaign_id: str
+    field: str        # 틀리게 만들 필드
+    base_field: str   # field = base_field 값 × factor
+    factor: float
+    expected_rule: str  # 격리될 때 기대하는 규칙 이름 (ops.quarantine_records.rule)
+
+
+S7_META_CLICKS_OVER_IMPRESSIONS = DataDefect(
+    id="S7_meta_clicks_over_impressions",
+    title="Meta 브랜드_도달 클릭 수 집계 오류",
+    description=("매체 쪽 집계 버그로 하루치 행의 클릭 수가 노출 수보다 많게 응답된다. "
+                 "그 행만 격리하고 나머지는 적재해야 한다. 그 결과 그날은 캠페인 공백(누락)으로 보인다."),
+    date=date(2026, 11, 12), campaign_id="120200000000004",
+    field="clicks", base_field="impressions", factor=1.2, expected_rule="clicks_gt_impressions",
+)
+
+META_DEFECTS: tuple[DataDefect, ...] = (S7_META_CLICKS_OVER_IMPRESSIONS,)

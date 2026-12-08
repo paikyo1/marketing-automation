@@ -62,7 +62,8 @@ def test_load_counts_match_payload(etl, payload):
     run = new_run(etl)
     load_raw(etl, run, payload)
     n = len(payload["results"])
-    rows_in_payload, facts, _ = call_load(etl, run)
+    rows_in_payload, facts, _, quarantined = call_load(etl, run)
+    assert quarantined == 0
     assert rows_in_payload == facts == n
     assert len(fact_rows(etl)) == n
 
@@ -120,7 +121,8 @@ def test_duplicate_rows_within_one_run_are_collapsed(etl, payload):
     run = new_run(etl)
     load_raw(etl, run, payload, page_no=1)
     load_raw(etl, run, payload, page_no=2)  # 같은 행이 두 페이지에 겹쳐 들어온 상황
-    rows_in_payload, facts, _ = call_load(etl, run)
+    rows_in_payload, facts, _, quarantined = call_load(etl, run)
+    assert quarantined == 0
     assert rows_in_payload == 2 * len(payload["results"])
     assert facts == len(payload["results"])
 

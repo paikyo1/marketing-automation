@@ -38,7 +38,8 @@ flowchart LR
 | 3 | n8n 수집·적재 워크플로우 | ✅ |
 | 4 | 이상 감지 + Slack 알림 (MVP) | ✅ |
 | 5 | Meta형·자사몰 추가, 페이지네이션, 재시도, 스케줄, Error Workflow | ✅ |
-| 6~10 | 정합성 검증, LLM, Sheets, MCP | ⬜ |
+| 6 | KPI 마트(채널·자사몰), 정합성 검증·격리, 누락과 0 구분 | ✅ |
+| 7~10 | LLM 요약, Sheets, MCP, 확장 | ⬜ |
 
 전체 계획: [roadmap.md](docs/roadmap.md)
 
@@ -79,4 +80,4 @@ Python · FastAPI · n8n · PostgreSQL · Docker Compose · Google Sheets API ·
 
 ## 문서
 
-- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [n8n 가이드](docs/n8n_guide.md) · [이상 감지](docs/anomaly_detection.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)
+- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [지표 정의](docs/marketing_metrics.md) · [정합성 검증](docs/data_quality.md) · [n8n 가이드](docs/n8n_guide.md) · [이상 감지](docs/anomaly_detection.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)
