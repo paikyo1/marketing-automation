@@ -22,6 +22,7 @@ class Settings:
     api_key: str
     data_seed: int
     today_override: date | None  # 테스트·데모용으로 '오늘'을 고정할 때 사용
+    slack_webhook_token: str | None = None  # Mock Slack Webhook URL의 비밀 경로. 없으면 수신기 비활성
 
     def today_kst(self) -> date:
         return self.today_override or datetime.now(KST).date()
@@ -42,4 +43,5 @@ def get_settings() -> Settings:
         api_key=api_key,
         data_seed=int(os.environ.get("MOCK_DATA_SEED", "42")),
         today_override=date.fromisoformat(today) if today else None,
+        slack_webhook_token=os.environ.get("MOCK_SLACK_WEBHOOK_TOKEN", "").strip() or None,
     )

@@ -44,6 +44,8 @@ services:
     environment:
       MOCK_API_KEY: ${MOCK_API_KEY:?.env에 MOCK_API_KEY 필요}
       MOCK_DATA_SEED: ${MOCK_DATA_SEED:-42}
+      # Mock Slack 수신기의 Webhook URL 경로 토큰 (/mock/slack/webhook/<토큰>)
+      MOCK_SLACK_WEBHOOK_TOKEN: ${MOCK_SLACK_WEBHOOK_TOKEN:?.env에 MOCK_SLACK_WEBHOOK_TOKEN 필요}
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
@@ -74,6 +76,12 @@ services:
       N8N_WEBHOOK_URL: http://localhost:5678/   # n8n 3.x: WEBHOOK_URL 대신 이 이름 사용
       N8N_DIAGNOSTICS_ENABLED: "false"      # 사용 통계 전송 끄기
       N8N_PERSONALIZATION_ENABLED: "false"
+      # Slack Incoming Webhook URL은 URL 자체가 비밀값 → 워크플로우 JSON에 넣지 않고 $env로 읽는다.
+      # n8n 3.x는 기본으로 노드의 $env 접근을 막는다. 풀면 워크플로우를 편집할 수 있는 사람은
+      # 이 컨테이너의 모든 환경변수(N8N_ENCRYPTION_KEY, DB 비밀번호 포함)를 읽을 수 있다.
+      # 로컬 1인 학습 환경이라 허용한다 (운영 대안: docs/n8n_guide.md 'Slack Webhook' 절)
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:?.env에 SLACK_WEBHOOK_URL 필요}
     ports:
       - "127.0.0.1:5678:5678"
     volumes:

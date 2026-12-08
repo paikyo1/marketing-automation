@@ -78,6 +78,12 @@ def setup_credentials(env: dict) -> None:
 def setup_workflows() -> None:
     for wf in sorted(WORKFLOW_DIR.glob("*.json")):
         print(f"workflow {wf.name}:", import_file(wf, f"/tmp/{wf.name}", "import:workflow"))
+        data = json.loads(wf.read_text(encoding="utf-8"))
+        # n8n 2.x+ : 다른 워크플로우가 Execute Workflow로 호출하는 하위 워크플로우는 '게시(publish)'된 버전만
+        # 실행된다 (초안만 있으면 "Workflow is not active"). import는 게시 상태를 풀어 두므로 매번 다시 게시한다
+        if any(n["type"] == "n8n-nodes-base.executeWorkflowTrigger" for n in data["nodes"]):
+            result = run("exec", "-T", "n8n", "n8n", "publish:workflow", f"--id={data['id']}")
+            print(f"  publish {data['id']}:", (result.stdout + result.stderr).strip().splitlines()[-1])
 
 
 def main() -> int:

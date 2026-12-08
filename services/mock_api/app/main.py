@@ -4,7 +4,7 @@ from fastapi import FastAPI
 
 from .config import get_settings
 from .errors import register_error_handlers
-from .routes import google_ads, health, mock_meta
+from .routes import google_ads, health, mock_meta, mock_slack
 
 
 @asynccontextmanager
@@ -26,6 +26,7 @@ app = FastAPI(
         {"name": "google-ads", "description": "Google Ads형 캠페인 성과 (중첩 구조, costMicros, int64 문자열)"},
         {"name": "health", "description": "서버 상태 확인"},
         {"name": "mock-meta", "description": "Mock 전용: 심어 둔 시나리오(정답지) 조회"},
+        {"name": "mock-slack", "description": "Mock 전용: Slack Incoming Webhook 수신기와 받은 메시지 조회"},
     ],
 )
 
@@ -33,3 +34,4 @@ register_error_handlers(app)
 app.include_router(health.router)
 app.include_router(google_ads.router)
 app.include_router(mock_meta.router)
+app.include_router(mock_slack.router)
