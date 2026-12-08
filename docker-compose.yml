@@ -1,0 +1,95 @@
+# 로컬 실행 환경: postgres + mock_api + n8n
+#   docker compose up -d --build     # 기동
+#   docker compose ps                # 상태 (healthy 확인)
+#   docker compose logs -f n8n       # 로그
+#   docker compose down              # 중지 (볼륨 = 데이터 유지)
+#   docker compose down -v           # 중지 + 볼륨 삭제 (DB·워크플로우 초기화, 주의)
+#
+# 비밀값은 모두 .env에서 읽는다 (.env.example 참고). ${VAR:?msg} 형식은 값이 없으면 기동을 거부한다.
+
+name: marketing-automation
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:?.env에 POSTGRES_ADMIN_USER 필요}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?.env에 POSTGRES_ADMIN_PASSWORD 필요}
+      POSTGRES_DB: marketing
+      # init 스크립트(01_roles_and_databases.sh)가 계정을 만들 때 사용
+      MARKETING_ETL_PASSWORD: ${MARKETING_ETL_PASSWORD:?.env에 MARKETING_ETL_PASSWORD 필요}
+      MARKETING_READER_PASSWORD: ${MARKETING_READER_PASSWORD:?.env에 MARKETING_READER_PASSWORD 필요}
+      N8N_DB_PASSWORD: ${N8N_DB_PASSWORD:?.env에 N8N_DB_PASSWORD 필요}
+      TZ: Asia/Seoul
+      PGTZ: Asia/Seoul
+    volumes:
+      # Postgres 18+ 이미지는 데이터 경로가 /var/lib/postgresql/<버전>/docker 로 바뀌어 상위 폴더를 마운트한다
+      - postgres_data:/var/lib/postgresql
+      - ./database/init:/docker-entrypoint-initdb.d:ro   # 최초 1회 실행
+      - ./database:/ddl:ro                                # DDL 원본 (apply_ddl.sh)
+    ports:
+      # 127.0.0.1에만 열어 같은 네트워크의 다른 PC에서는 접근할 수 없게 한다
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5442}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d marketing"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mock_api:
+    build: ./services/mock_api
+    image: marketing-automation/mock_api:0.1.0
+    restart: unless-stopped
+    environment:
+      MOCK_API_KEY: ${MOCK_API_KEY:?.env에 MOCK_API_KEY 필요}
+      MOCK_DATA_SEED: ${MOCK_DATA_SEED:-42}
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  n8n:
+    image: n8nio/n8n:3.4.5
+    restart: unless-stopped
+    environment:
+      # n8n 자체 메타데이터(워크플로우, 실행 기록, Credential)를 Postgres의 n8n DB에 저장
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres          # 서비스 이름 = 컨테이너 네트워크의 호스트명
+      DB_POSTGRESDB_PORT: 5432              # 컨테이너 내부 포트 (호스트 포트 5442가 아님)
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD}
+      # Credential(API Key 등)을 DB에 암호화해 저장하는 키. 잃어버리면 저장된 Credential을 복호화할 수 없다
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?.env에 N8N_ENCRYPTION_KEY 필요}
+      # Schedule Trigger가 '09:00'을 한국 시간으로 해석하도록
+      GENERIC_TIMEZONE: Asia/Seoul
+      TZ: Asia/Seoul
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      N8N_WEBHOOK_URL: http://localhost:5678/   # n8n 3.x: WEBHOOK_URL 대신 이 이름 사용
+      N8N_DIAGNOSTICS_ENABLED: "false"      # 사용 통계 전송 끄기
+      N8N_PERSONALIZATION_ENABLED: "false"
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5678/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s   # 최초 기동 시 DB 마이그레이션 시간
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock_api:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  n8n_data:

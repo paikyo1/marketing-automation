@@ -73,7 +73,7 @@ flowchart LR
 ```mermaid
 flowchart TB
     subgraph HOST["Windows 호스트 (브라우저, VS Code, Claude)"]
-        B["localhost:5678 n8n UI<br/>localhost:8000/docs Mock API Swagger<br/>localhost:8001/docs analytics_api<br/>localhost:5432 Postgres"]
+        B["localhost:5678 n8n UI<br/>localhost:8000/docs Mock API Swagger<br/>localhost:8001/docs analytics_api (Phase 7)<br/>localhost:5442 Postgres (호스트 포트)"]
     end
     subgraph NET["docker compose 네트워크"]
         N["n8n :5678"]
@@ -88,7 +88,9 @@ flowchart TB
     A -- "postgres:5432" --> P
 ```
 
-- 컨테이너끼리는 **서비스 이름**으로 통신한다. n8n 안에서 `localhost:8000`을 부르면 n8n 컨테이너 자기 자신을 가리키므로 실패한다.
+- 컨테이너끼리는 **서비스 이름**으로 통신한다. n8n 안에서 `localhost:8000`을 부르면 n8n 컨테이너 자기 자신을 가리키므로 실패한다 (Phase 2에서 `Connection refused`로 확인).
+- **호스트 포트와 컨테이너 포트는 다르다.** 내 PC에서 Postgres에 접속할 때는 `localhost:5442`, 컨테이너끼리는 `postgres:5432`. 5432는 다른 프로젝트가 쓰고 있어 호스트 쪽만 5442로 바꿨다(`.env`의 `POSTGRES_HOST_PORT`).
+- 모든 포트는 `127.0.0.1`에만 바인딩해 같은 네트워크의 다른 PC에서는 접근할 수 없다.
 - 볼륨: `postgres_data`, `n8n_data`. 컨테이너를 다시 만들어도 데이터와 워크플로우가 유지된다.
 - 같은 Postgres 인스턴스 안에서 업무 DB(`marketing`)와 n8n 메타데이터 DB(`n8n`)를 분리하고, 계정도 따로 둔다(MCP용 읽기 전용 계정 포함).
 
