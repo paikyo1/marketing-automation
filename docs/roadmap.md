@@ -37,7 +37,7 @@
 | WSL2 Ubuntu | ✅ 설치됨 | 필수는 아님 |
 | Slack 워크스페이스 + Incoming Webhook | ⬜ Phase 8 (선택) | 무료. 없으면 Mock 수신기 사용 |
 | Google Cloud 프로젝트 + 서비스 계정 | ⬜ Phase 8 | Sheets API 무료 쿼터 안에서 사용. 없으면 CSV |
-| LLM API Key | ⬜ Phase 7 (동의 후 발급) | 유료(요약 1회 약 $0.04~0.07). 없으면 템플릿 요약. 켜는 법: [llm_summary.md §3](llm_summary.md) |
+| LLM API Key | ⬜ Phase 7 (동의 후 발급) | 유료. 기본 OpenAI `gpt-6.2-sol`(요약 1회 약 $0.02~0.04), Claude로 교체 가능. 없으면 템플릿 요약. 켜는 법: [llm_summary.md §3](llm_summary.md) |
 
 ## 4. 예상되는 기술적 문제와 대응
 

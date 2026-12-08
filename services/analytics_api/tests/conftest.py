@@ -39,8 +39,8 @@ def sample():
 @pytest.fixture
 def env(monkeypatch):
     """환경변수를 바꾸고 설정 캐시를 비운다. 기본은 LLM 꺼짐·Key 없음."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("LLM_ENABLED", raising=False)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LLM_ENABLED", "LLM_PROVIDER", "LLM_MODEL", "LLM_EFFORT"):
+        monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
 
     def _set(**values):

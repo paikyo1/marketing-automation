@@ -1,4 +1,4 @@
-"""analytics_api 단위 테스트. 실제 LLM을 호출하지 않는다 (가짜 클라이언트 주입)."""
+"""analytics_api 단위 테스트 (공통 + Anthropic 공급자). 실제 LLM을 호출하지 않는다 (가짜 클라이언트 주입)."""
 
 import json
 from types import SimpleNamespace
@@ -9,7 +9,8 @@ import pytest
 
 from app import main
 from app.config import get_settings
-from app.llm import LLMFailure, build_user_message, estimate_cost_usd, input_hash, summarize_with_llm
+from app.llm import LLMFailure, build_user_message, input_hash, summarize_with_llm
+from app.llm_anthropic import estimate_cost_usd
 from app.schemas import AnomalyInput
 from app.template import build_template_summary
 
@@ -62,7 +63,7 @@ def status_error(cls, code):
 
 
 def llm_settings(env):
-    env(LLM_ENABLED="true", ANTHROPIC_API_KEY="sk-test-not-real")
+    env(LLM_ENABLED="true", LLM_PROVIDER="anthropic", ANTHROPIC_API_KEY="sk-test-not-real")
     return get_settings()
 
 
@@ -94,8 +95,9 @@ def test_template_content(sample):
 
 
 def test_health_never_exposes_key(client, env):
-    env(LLM_ENABLED="true", ANTHROPIC_API_KEY="sk-secret-value")
+    env(LLM_ENABLED="true", OPENAI_API_KEY="sk-secret-value")
     body = client.get("/health").json()
+    assert body["llm_provider"] == "openai" and body["llm_model"] == "gpt-6.2-sol"
     assert body["llm_key_configured"] is True
     assert "sk-secret-value" not in json.dumps(body)
 
@@ -190,10 +192,10 @@ def test_api_errors_map_to_reason(env, sample, error, reason):
 
 
 def test_endpoint_falls_back_on_llm_failure(client, env, sample, monkeypatch):
-    env(LLM_ENABLED="true", ANTHROPIC_API_KEY="sk-test-not-real")
+    env(LLM_ENABLED="true", OPENAI_API_KEY="sk-test-not-real")
 
     def boom(data, settings):
-        raise LLMFailure("rate_limited", {"model": "claude-opus-5-5", "input_tokens": 10, "output_tokens": 0,
+        raise LLMFailure("rate_limited", {"model": "gpt-6.2-sol", "input_tokens": 10, "output_tokens": 0,
                                           "cost_usd": 0.00004, "latency_ms": 5, "request_id": None})
 
     monkeypatch.setattr(main, "summarize_with_llm", boom)
@@ -201,6 +203,7 @@ def test_endpoint_falls_back_on_llm_failure(client, env, sample, monkeypatch):
     assert body["meta"]["source"] == "template"
     assert body["meta"]["fallback_reason"] == "rate_limited"
     assert body["meta"]["input_tokens"] == 10              # 실패 호출의 토큰도 응답에 남긴다
+    assert body["meta"]["provider"] == "openai"
     assert body["summary"]["recommended_checks"]
 
 
@@ -208,3 +211,15 @@ def test_cost_unknown_model_is_zero():
     usage = SimpleNamespace(input_tokens=100, output_tokens=100, cache_creation_input_tokens=0,
                             cache_read_input_tokens=0)
     assert estimate_cost_usd("unknown-model", usage) == 0.0
+
+
+def test_other_provider_key_is_not_used(client, env, sample):
+    # OpenAI가 선택됐는데 Anthropic Key만 있으면 → Key 없음으로 보고 호출하지 않는다
+    env(LLM_ENABLED="true", ANTHROPIC_API_KEY="sk-test-not-real")
+    assert client.post(URL, json=sample).json()["meta"]["fallback_reason"] == "no_api_key"
+
+
+def test_unknown_provider_rejected(env):
+    env(LLM_PROVIDER="gemini")
+    with pytest.raises(ValueError):
+        get_settings()

@@ -10,7 +10,7 @@ import logging
 from fastapi import FastAPI
 
 from .config import get_settings
-from .llm import PROMPT_VERSION, PROVIDER, LLMFailure, input_hash, summarize_with_llm
+from .llm import PROMPT_VERSION, LLMFailure, input_hash, summarize_with_llm
 from .schemas import AnomalyInput, SummaryMeta, SummaryResponse
 from .template import build_template_summary
 
@@ -27,8 +27,8 @@ app = FastAPI(
 def health() -> dict:
     s = get_settings()
     # Key 값은 절대 돌려주지 않는다. 켜져 있는지만 알려 준다
-    return {"status": "ok", "llm_enabled": s.llm_enabled, "llm_key_configured": bool(s.anthropic_api_key),
-            "llm_model": s.llm_model}
+    return {"status": "ok", "llm_enabled": s.llm_enabled, "llm_provider": s.llm_provider,
+            "llm_key_configured": bool(s.api_key), "llm_model": s.llm_model}
 
 
 @app.post("/v1/anomaly-summaries", response_model=SummaryResponse, tags=["summaries"])
@@ -36,19 +36,20 @@ def summarize(data: AnomalyInput) -> SummaryResponse:
     settings = get_settings()
     if not settings.llm_enabled:
         return _template(data, "disabled")
-    if not settings.anthropic_api_key:
+    if not settings.api_key:
         return _template(data, "no_api_key")
     try:
         summary, meta = summarize_with_llm(data, settings)
     except LLMFailure as e:
         # 실패 원인 코드만 남긴다 (입력 데이터·Key는 로그에 쓰지 않는다)
         log.warning("LLM 요약 실패 → 템플릿 사용: %s", e.reason)
-        return _template(data, e.reason, e.usage)
+        return _template(data, e.reason, e.usage, settings.llm_provider)
     return SummaryResponse(summary=summary, meta=meta)
 
 
-def _template(data: AnomalyInput, reason: str, usage: dict | None = None) -> SummaryResponse:
+def _template(data: AnomalyInput, reason: str, usage: dict | None = None,
+              provider: str | None = None) -> SummaryResponse:
     """템플릿 요약. LLM을 호출했다가 실패했다면 그때 쓴 토큰·비용도 meta에 남긴다."""
     meta = SummaryMeta(source="template", fallback_reason=reason, prompt_version=PROMPT_VERSION,
-                       input_hash=input_hash(data), provider=PROVIDER if usage else None, **(usage or {}))
+                       input_hash=input_hash(data), provider=provider if usage else None, **(usage or {}))
     return SummaryResponse(summary=build_template_summary(data), meta=meta)

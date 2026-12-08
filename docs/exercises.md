@@ -911,7 +911,7 @@ SELECT * FROM ops.v_llm_usage_daily ORDER BY call_date DESC;
 <summary>정답·해설</summary>
 
 - 1번: `alerts, baseline, baseline_period, campaign_name, changes, channel_type, current, source, stat_date` 9개. ID는 요약에 필요 없어서 뺐다. Slack 메시지의 `alert_id` 표시는 n8n이 DB 값으로 붙인다.
-- 2번: 나가지 않았다. `provider`는 analytics_api가 Anthropic에 요청을 **보낸 경우에만** 채운다. LLM 꺼짐·Key 없음이면 서비스 안에서 템플릿으로 끝난다. 그래서 이 표는 "보낼 예정이었던 본문"과 "실제로 보낸 본문"을 모두 담고, `provider`로 구분한다.
+- 2번: 나가지 않았다. `provider`는 analytics_api가 LLM 공급자(OpenAI 등)에 요청을 **보낸 경우에만** 채운다. LLM 꺼짐·Key 없음이면 서비스 안에서 템플릿으로 끝난다. 그래서 이 표는 "보낼 예정이었던 본문"과 "실제로 보낸 본문"을 모두 담고, `provider`로 구분한다.
 - 3번: 캠페인명이 없으면 모델이 "브랜드 검색인지, 일반 키워드인지, 리타깃팅인지"를 몰라 가설이 일반론이 된다(예: 브랜드 키워드는 경쟁사 입찰로 CPC가 오르는 경우가 많다). 대신 캠페인명은 사람이 자유롭게 입력하는 값이라 개인정보·고객사명이 섞일 수 있다. 대응은 두 가지다. (1) 명명 규칙으로 금지하고, (2) 보내기 전에 정규식으로 이메일·전화번호 패턴을 가리거나, 캠페인 유형 코드만 보낸다. 지금은 (1)만 운영 규칙으로 두었다.
 </details>
 
@@ -942,17 +942,19 @@ SELECT * FROM ops.v_llm_usage_daily ORDER BY call_date DESC;
 
 ```powershell
 cd services\analytics_api
-..\..\.venv\Scripts\python.exe -c "import json, anthropic; from app.schemas import AnomalySummary; print(json.dumps(anthropic.transform_schema(AnomalySummary), ensure_ascii=False, indent=1))"
+..\..\.venv\Scripts\python.exe -c "import json; from app.llm import strict_json_schema; from app.schemas import AnomalySummary; print(json.dumps(strict_json_schema(AnomalySummary), ensure_ascii=False, indent=1))"
 ```
+(OpenAI용 엄격 스키마다. Claude용은 `anthropic.transform_schema(AnomalySummary)`로 볼 수 있고, 거의 같다.)
+
 1. 모든 객체에 붙은 `additionalProperties: false`와 `required`는 무엇을 보장하는가?
-2. 스키마가 보장하지 **않는** 것 세 가지를 꼽고, 이 프로젝트가 각각을 어떻게 다루는지 [llm.py](../services/analytics_api/app/llm.py)에서 찾는다.
+2. 스키마가 보장하지 **않는** 것 세 가지를 꼽고, 이 프로젝트가 각각을 어떻게 다루는지 [llm.py](../services/analytics_api/app/llm.py)와 [llm_openai.py](../services/analytics_api/app/llm_openai.py)에서 찾는다.
 
 <details>
 <summary>정답·해설</summary>
 
 1. 응답에 다섯 필드가 반드시 있고, 다른 필드는 없다. 가설 객체도 `hypothesis`, `evidence`, `confidence` 세 개만 있다. `confidence`는 `enum`이라 `"low"`, `"medium"`, `"high"` 외의 값이 나올 수 없다. 그래서 n8n Code 노드가 `h.confidence`를 바로 한국어로 바꿔도 안전하다.
 2. 보장하지 않는 것:
-   - **완성 여부**: `max_tokens`에 걸리면 JSON이 중간에 끊긴다. 거절(`refusal`)이면 JSON이 아예 없을 수 있다. → `stop_reason`을 먼저 확인하고 `max_tokens`/`refusal`이면 템플릿으로 대체한다.
+   - **완성 여부**: `max_tokens`에 걸리면 JSON이 중간에 끊긴다. 거절(`refusal`)이면 JSON이 아예 없을 수 있다. → 끝난 이유(Claude `stop_reason`, OpenAI `status`와 거절 조각)를 먼저 확인하고, 잘림·거절이면 템플릿으로 대체한다.
    - **개수**: 배열 길이 제약은 강제되지 않는다. → `_trim()`에서 가설 3, 확인 항목 5로 자른다.
    - **내용의 사실성**: 스키마는 형식만 본다. "CPC +76%"를 "+67%"로 잘못 옮겨도 통과한다. → 프롬프트에 "입력 숫자만 사용"을 두고, Slack의 숫자 줄은 LLM이 아니라 **SQL 값**으로 그린다. LLM 문장은 그 아래의 해석이다. 더 엄격히 하려면 요약에 나온 숫자를 입력 숫자와 대조하는 검사를 넣을 수 있다(생각해 볼 질문 7-6).
 </details>
@@ -960,7 +962,8 @@ cd services\analytics_api
 ### 과제 7-5. (선택, **비용 동의 후**) 실제 LLM 요약 1회
 **목표**: 템플릿과 LLM 요약을 같은 알림으로 비교하고, 실제 토큰·비용을 확인한다.
 
-> 비용: `claude-opus-5-5`, effort `medium` 기준 1회 약 $0.04~0.07(약 60~100원). 11/10 시나리오는 알림 캠페인 1개라 1회만 호출된다.
+> 비용: 기본 `gpt-6.2-sol`, effort `medium` 기준 1회 약 $0.02~0.04(약 30~55원). 11/10 시나리오는 알림 캠페인 1개라 1회만 호출된다.
+> OpenAI Platform API Key가 필요하다. ChatGPT/Codex 구독 로그인으로는 호출할 수 없다([llm_summary.md §2](llm_summary.md)).
 
 1. [llm_summary.md §3](llm_summary.md)대로 `.env`에 Key와 `LLM_ENABLED=true`를 넣고 `docker compose up -d analytics_api`.
 2. 과제 7-3의 1번 SQL로 11/10 알림을 미발송으로 되돌리고, WF2를 `run_date_override = 2026-11-10`으로 실행한다.
@@ -973,7 +976,7 @@ cd services\analytics_api
 
 - 기대하는 차이: 템플릿 가설은 지표별 "흔한 원인"을 그대로 적는다(확신도 항상 낮음). LLM 가설은 **함께 움직인 지표를 엮어서** 설명해야 한다. 예: "클릭은 +8%인데 CPC가 +76% → 트래픽이 늘어서가 아니라 단가가 올라 광고비가 늘었다 → 입찰가·입찰 전략 변경 또는 경쟁 심화 가능성". 전환이 거의 그대로(-1%)라 CPA가 거의 두 배가 된 점도 짚어야 한다. 이런 연결을 못 하면 LLM을 쓸 이유가 약하다.
 - 확인할 것: (1) 요약의 숫자가 입력과 같은가, (2) 가설이 "~일 수 있습니다"처럼 추정으로 쓰였는가, (3) `metrics_to_check`에 입력에 **없는** 데이터(경매 통계, 입찰 변경 이력)가 나오는가.
-- 토큰: 출력 토큰에는 사고 토큰이 포함된다. JSON 길이에 비해 출력 토큰이 많다면 그 차이가 사고에 쓴 양이다. `LLM_EFFORT=low`로 바꿔 한 번 더 돌려 비용과 품질을 비교해 볼 수 있다(2회째 과금).
+- 토큰: 출력 토큰에는 사고 토큰이 포함된다. JSON 길이에 비해 출력 토큰이 많다면 그 차이가 사고에 쓴 양이다(OpenAI 응답의 `usage.output_tokens_details.reasoning_tokens`). `LLM_EFFORT=low`로 바꿔 한 번 더 돌려 비용과 품질을 비교해 볼 수 있다(2회째 과금).
 </details>
 
 ### 생각해 볼 질문 7-6
