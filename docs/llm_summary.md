@@ -3,16 +3,16 @@
 이상 감지 결과를 사람이 읽는 요약으로 바꾸는 단계다. **계산·판정은 SQL이 이미 끝냈다.** LLM은 그 결과를 해석하고 문장으로 정리만 한다.
 LLM을 쓸 수 없거나 실패해도 같은 형식의 **템플릿 요약**으로 대체되므로, API Key 없이도 전체 흐름이 동작한다.
 
-공급자는 `LLM_PROVIDER`로 고른다. 기본은 **OpenAI**(Responses API, `gpt-6.2-sol`)이고, Anthropic Claude(Messages API)로 바꿀 수 있다. 두 공급자는 같은 프롬프트·같은 출력 스키마·같은 실패 처리를 쓴다.
+공급자는 `LLM_PROVIDER`로 고른다. 기본은 **OpenAI**(Responses API, `gpt-6.2-sol`)이고, Anthropic Claude(Messages API) 또는 **Codex CLI**(ChatGPT 구독 로그인으로 `codex exec` 실행, API 과금 없음)로 바꿀 수 있다. 세 공급자는 같은 프롬프트·같은 출력 스키마·같은 실패 처리를 쓴다.
 
 ```mermaid
 flowchart LR
     V["ops.v_pending_slack_alerts<br/>llm_input (화이트리스트 1단계)"] --> N["n8n WF2<br/>AI 요약 요청"]
     N -- "POST /v1/anomaly-summaries" --> A["analytics_api<br/>입력 검증 (2단계)"]
-    A -- "LLM_ENABLED + Key" --> C["LLM API<br/>OpenAI(기본) / Claude<br/>구조화 출력"]
+    A -- "LLM_ENABLED + 인증" --> C["LLM<br/>OpenAI API(기본) / Claude API<br/>/ Codex CLI(구독)<br/>구조화 출력"]
     C -- "성공 + 스키마 검증" --> R["요약 JSON"]
     C -. "오류·거절·잘림·형식 위반" .-> T["템플릿 요약"]
-    A -- "꺼짐 / Key 없음" --> T
+    A -- "꺼짐 / Key·로그인 없음" --> T
     R --> S["Slack 메시지 생성"]
     T --> S
     N -. "analytics_api 장애" .-> S
@@ -115,9 +115,10 @@ LLM 호출은 외부 네트워크, 과금 한도, 모델 판단이 걸린 **가�
 
 | 단계 | 실패 | 처리 | `summary_source` (`fallback_reason`) |
 |---|---|---|---|
-| analytics_api 안 | LLM 꺼짐 / 선택한 공급자의 Key 없음 | 호출하지 않음 → 템플릿 | `template` (`disabled`, `no_api_key`) |
+| analytics_api 안 | LLM 꺼짐 / 선택한 공급자의 Key 없음 (codex: CLI 없음·로그인 안 됨) | 호출하지 않음 → 템플릿 | `template` (`disabled`, `no_api_key`, `codex_not_installed`, `codex_not_logged_in`) |
 | analytics_api 안 | 인증 401, 한도 429, 서버 5xx, 타임아웃, 연결 | SDK가 2회 재시도 후 예외 → 템플릿 | `template` (`auth_error`, `rate_limited`, `insufficient_quota`, …) |
 | analytics_api 안 | 거절, 잘림, 형식 위반 | 응답은 받았지만 쓸 수 없음 → 템플릿 (**쓴 토큰은 기록**) | `template` (`refusal`, `max_tokens`, `invalid_output`) |
+| analytics_api 안 (codex) | 구독 한도 소진, 로그인 만료, 시간 초과(100초), CLI 비정상 종료 | 템플릿 | `template` (`usage_limit`, `auth_error`, `timeout`, `cli_error`, `cli_exit_N`, `incomplete`) |
 | n8n | analytics_api 자체가 응답 없음, 422 | HTTP 노드 `On Error = Continue` → SQL 문장으로 발송 | `sql_template` |
 
 - 어느 경우든 **알림은 나간다.** 요약은 알림의 부가 정보이지 알림의 조건이 아니다.
@@ -154,31 +155,55 @@ LLM 공급자에게 보내는 데이터는 **외부 전송**이다. 필요한 �
 | [app/llm.py](../services/analytics_api/app/llm.py) | 공급자 공통: 지시문, 입력 해시, 엄격 스키마 변환, 결과 검증·개수 제한, 공급자 선택 |
 | [app/llm_openai.py](../services/analytics_api/app/llm_openai.py) | OpenAI Responses API 호출, status·거절 확인, 단가, 오류 → 이유 코드 |
 | [app/llm_anthropic.py](../services/analytics_api/app/llm_anthropic.py) | Anthropic Messages API 호출, stop_reason 확인, 단가, 오류 → 이유 코드 |
+| [app/llm_codex.py](../services/analytics_api/app/llm_codex.py) | `codex exec` 하위 프로세스 실행(도구 끔·읽기 전용·최소 환경변수), JSONL 이벤트에서 사용량·실패 읽기 |
+| [services/analytics_api/Dockerfile](../services/analytics_api/Dockerfile) | Codex CLI 바이너리 설치 (버전·SHA-256 고정), `CODEX_HOME` 폴더 준비 |
 | [app/template.py](../services/analytics_api/app/template.py) | 규칙 기반 템플릿 요약 (같은 스키마) |
 | [database/ops/004_ai_summaries.sql](../database/ops/004_ai_summaries.sql) | `ops.ai_summaries`, `ops.v_llm_usage_daily` |
 | [database/marts/020_notification_log.sql](../database/marts/020_notification_log.sql) | 미발송 알림 뷰에 `llm_input` 컬럼 추가 |
 | [n8n/workflows/wf2_detect_alert.json](../n8n/workflows/wf2_detect_alert.json) | `AI 요약 요청` → `Slack 메시지 생성` → (`AI 요약 기록`, `Slack 전송`) |
 
-**공급자를 두 개 둔 이유**: 공급자 교체 지점(`llm_openai.py` / `llm_anthropic.py`의 `call()`)만 나누고 나머지(지시문, 검증, 템플릿, n8n, DB)는 공유한다. 공급자를 바꿔도 n8n·DB·Slack은 그대로다. 공급자별 차이가 무엇인지 코드로 나란히 비교할 수 있다는 학습상의 이점도 있다.
+**공급자를 여러 개 둔 이유**: 공급자 교체 지점(`llm_openai.py` / `llm_anthropic.py` / `llm_codex.py`의 `call()`)만 나누고 나머지(지시문, 검증, 템플릿, n8n, DB)는 공유한다. 공급자를 바꿔도 n8n·DB·Slack은 그대로다. 공급자별 차이가 무엇인지 코드로 나란히 비교할 수 있다는 학습상의 이점도 있다.
 
 ### 환경변수
 
 | 이름 | 기본값 | 설명 |
 |---|---|---|
-| `LLM_ENABLED` | `false` | `true`이고 선택한 공급자의 Key가 있을 때만 LLM을 호출한다 (이중 안전장치) |
-| `LLM_PROVIDER` | `openai` | `openai` 또는 `anthropic`. 다른 값이면 서비스가 시작되지 않는다 |
+| `LLM_ENABLED` | `false` | `true`이고 선택한 공급자의 인증 정보(Key 또는 codex 로그인)가 있을 때만 LLM을 호출한다 (이중 안전장치) |
+| `LLM_PROVIDER` | `openai` | `openai`, `anthropic`, `codex` 중 하나. 다른 값이면 서비스가 시작되지 않는다 |
 | `OPENAI_API_KEY` | (빈 값) | OpenAI Platform API Key. `.env`에만 둔다 |
 | `ANTHROPIC_API_KEY` | (빈 값) | `LLM_PROVIDER=anthropic`일 때만 읽는다 |
-| `LLM_MODEL` | (빈 값 → 공급자 기본) | `gpt-6.2-sol` / `claude-opus-5-5`. 단가표에 없는 모델이면 비용을 0으로 기록한다(토큰은 기록) |
+| `LLM_MODEL` | (빈 값 → 공급자 기본) | `gpt-6.2-sol` / `claude-opus-5-5` / codex는 `gpt-6.2-sol`. 단가표에 없는 모델이면 비용을 0으로 기록한다(토큰은 기록) |
 | `LLM_EFFORT` | `medium` | `low`면 더 싸고 빠르다. 품질 차이는 실제 알림 몇 건으로 비교해 정한다 |
+| `LLM_TIMEOUT_SECONDS` | (빈 값 → API 60, codex 100) | n8n `AI 요약 요청`의 제한(120초)보다 짧아야 템플릿 대체가 먼저 일어난다 |
 
-`/health`는 공급자·모델·"Key 설정됨" 여부만 알려 주고 Key 값은 돌려주지 않는다.
+`/health`는 공급자·모델·"인증 준비됨"(`llm_key_configured`: Key 있음, codex는 CLI 설치 + 로그인 파일 있음) 여부만 알려 주고 값은 돌려주지 않는다.
 SDK 클라이언트에는 `api_key`를 **명시적으로** 넘긴다. 생략하면 SDK가 다른 곳(환경변수, PC에 저장된 로그인 프로필)의 인증을 찾아 쓸 수 있고, 테스트 중에 의도치 않은 과금이 생길 수 있다.
 
-### ChatGPT·Codex 구독과 API Key는 다르다
+### ChatGPT·Codex 구독과 API Key는 다르다 → codex 공급자
 
-Codex CLI의 "ChatGPT로 로그인"은 ChatGPT 요금제로 Codex를 쓰는 인증이다. 직접 만든 서비스(이 analytics_api)에서 OpenAI API를 부르려면 **OpenAI Platform에서 발급한 API Key**가 따로 필요하다. API 사용량은 구독과 별도로 과금된다. Codex CLI를 API Key로 로그인해 쓰고 있다면 같은 Key를 쓸 수 있다.
-`~/.codex/auth.json`에 저장된 로그인 토큰을 꺼내 쓰는 방식은 쓰지 않는다. 용도가 다른 인증이고, 비밀값을 `.env` 밖에서 관리하게 되기 때문이다.
+Codex의 "ChatGPT로 로그인"은 ChatGPT 요금제로 **Codex(에이전트 도구)**를 쓰는 인증이다. 이 로그인으로 OpenAI **API**(`/v1/responses`)를 직접 부를 수는 없다. API는 Platform에서 발급한 Key로만 부르고 구독과 별도로 과금된다.
+그래서 구독을 쓰려면 API가 아니라 **Codex CLI 자체를 실행**해야 한다. `LLM_PROVIDER=codex`가 그 방식이다. analytics_api가 `codex exec`를 하위 프로세스로 띄우고, CLI가 구독 로그인으로 모델을 부른다.
+
+| | `openai` (API) | `codex` (CLI, 구독) |
+|---|---|---|
+| 인증 | `OPENAI_API_KEY` (`.env`) | 컨테이너 안에서 `codex login`으로 만든 `auth.json` (`codex_home` 볼륨) |
+| 비용 | 토큰 × 단가 (호출당 약 $0.02~0.04) | 추가 과금 없음. **구독 플랜의 Codex 사용 한도에서 차감** (`cost_usd`는 0, 토큰 수는 기록) |
+| 속도 | 수 초 | 에이전트 기동이 더해져 더 느리다 (제한 100초) |
+| 응답 형식 강제 | `text.format` json_schema | `--output-schema <파일>` (같은 엄격 스키마) |
+| 사용량 | `response.usage` | `--json` 이벤트 중 `turn.completed.usage` |
+| 데이터 보관 | `store=False` | `--ephemeral` (세션 기록을 디스크에 남기지 않음) |
+| 공식 용도 | 서비스 연동 | 문서상 CI·예약 작업 같은 **비대화형 자동화**. 대량 자동 호출용은 API Key를 권장한다 |
+
+**Codex는 '에이전트'라서 따로 막아야 할 것이 있다.** 원래 셸 명령·파일 읽기·웹 검색을 하는 도구라, 프롬프트 주입이 성공하면 컨테이너 안의 무언가를 읽어 외부로 보낼 수 있다. 그래서 `llm_codex.py`가 겹겹이 막는다.
+- 도구 기능을 끈다: `--disable shell_tool`, `unified_exec`, `browser_use`, `computer_use` 등. 웹 검색 `web_search="disabled"`, 승인 요청 없음 `approval_policy="never"`
+- 그래도 명령이 실행되면 읽기 전용 샌드박스(`--sandbox read-only`)이고, 작업 폴더는 빈 임시 폴더(`-C`)다
+- 하위 프로세스에는 `PATH`, `HOME`, `CODEX_HOME` 같은 최소 환경변수만 넘긴다. DB 비밀번호와 API Key는 보이지 않는다. 특히 `OPENAI_API_KEY`/`CODEX_API_KEY`를 넘기지 않으므로 **실수로 API 과금으로 바뀌지 않는다**
+- `--ignore-user-config`, `--ignore-rules`: 컨테이너 안 설정 파일이 동작을 바꾸지 못하게 한다
+
+**로그인 정보 관리**
+- `auth.json`은 구독 계정의 비밀번호와 같다. 이미지·저장소에 넣지 않고 Docker 볼륨 `codex_home`에만 둔다. analytics_api는 파일이 **있는지만** 확인하고 내용은 읽지 않는다.
+- 호스트(내 PC)의 `~/.codex`를 마운트하거나 복사하지 않는다. **컨테이너 전용으로 따로 로그인**한다. 같은 로그인을 두 곳에서 쓰면, 한쪽이 토큰을 갱신할 때 다른 쪽 토큰이 무효가 될 수 있다(공식 문서는 이 동작을 명시하지 않는다. 충돌 가능성을 피하는 쪽을 택했다).
+- `docker compose down -v`로 볼륨을 지우면 로그인도 지워진다. 로그아웃: `docker compose exec analytics_api codex logout`.
 
 ---
 
@@ -199,6 +224,22 @@ Codex CLI의 "ChatGPT로 로그인"은 ChatGPT 요금제로 Codex를 쓰는 인�
 4. 확인: `curl.exe -s http://127.0.0.1:8001/health` → `"llm_enabled":true,"llm_provider":"openai","llm_key_configured":true`
 5. 끄기: `LLM_ENABLED=false` 후 3번을 반복한다. Key는 그대로 둬도 호출하지 않는다.
 
+### 3-1. Codex 구독으로 켜기 (`LLM_PROVIDER=codex`, **구독 한도 사용·외부 전송 동의 후**)
+
+1. 컨테이너 안에서 로그인한다. 기기 코드 방식이라 브라우저가 없는 컨테이너에서도 된다.
+   ```powershell
+   docker compose exec -it analytics_api codex login --device-auth
+   ```
+   화면의 주소를 내 PC 브라우저로 열고 코드를 입력한다. 기기 코드 로그인은 베타라서 **ChatGPT 설정 → 보안에서 먼저 허용**해야 할 수 있다(워크스페이스 계정은 관리자가 허용).
+2. 로그인 확인: `docker compose exec analytics_api codex login status` (로그인돼 있으면 종료 코드 0)
+3. `.env`:
+   ```
+   LLM_ENABLED=true
+   LLM_PROVIDER=codex
+   ```
+4. `docker compose up -d analytics_api` → `/health`가 `"llm_provider":"codex","llm_key_configured":true`
+5. 사용량은 ChatGPT의 Codex 사용량 화면에서 본다. 한도를 다 쓰면 그날 요약은 템플릿(`usage_limit`)으로 나가고 알림은 그대로 발송된다.
+
 > WF0이 게시되어 있으면 켜 둔 동안 매일 09:00 알림마다 호출된다. 하루 비용은 `ops.v_llm_usage_daily`로 확인한다.
 
 ## 4. 테스트
@@ -206,6 +247,7 @@ Codex CLI의 "ChatGPT로 로그인"은 ChatGPT 요금제로 Codex를 쓰는 인�
 | 테스트 | 내용 | LLM 호출 |
 |---|---|---|
 | `services/analytics_api/tests/test_summaries.py` | 템플릿, 화이트리스트(422), 공급자 선택·Key 분리, Anthropic 가짜 클라이언트로 성공·거절·잘림·형식 위반·API 오류 | 없음 |
+| `services/analytics_api/tests/test_codex_provider.py` | 가짜 `subprocess.run`으로 명령 모양(읽기 전용·도구 끔·엄격 스키마), 최소 환경변수(Key 미전달), JSONL 이벤트 해석, 한도·로그인·시간 초과·형식 위반, 로그인 안 됨 → 템플릿 | 없음 |
 | `services/analytics_api/tests/test_openai_provider.py` | OpenAI 가짜 클라이언트로 요청 모양(`store=False`, strict 스키마), incomplete·거절·형식 위반, 429 두 종류, 스냅샷 모델명 단가, SDK 스키마 변환과 일치 | 없음 |
 | `tests/test_ai_summary_api.py` | DB 뷰의 `llm_input`을 실행 중인 analytics_api가 받아들이는지 (계약 테스트) | 없음 |
 | `tests/test_wf2_e2e.py` | n8n WF2 → Slack 메시지에 요약 블록, `ops.ai_summaries` 1행, 비용 0 | 없음 |

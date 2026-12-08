@@ -61,14 +61,20 @@ services:
     image: marketing-automation/analytics_api:0.1.0
     restart: unless-stopped
     environment:
-      # LLM은 LLM_ENABLED=true이고 선택한 공급자의 Key가 있을 때만 호출한다.
+      # LLM은 LLM_ENABLED=true이고 선택한 공급자의 인증 정보가 있을 때만 호출한다.
       # 기본(false/빈 값)이면 규칙 기반 템플릿 요약만 쓴다 (과금 없음)
       LLM_ENABLED: ${LLM_ENABLED:-false}
-      LLM_PROVIDER: ${LLM_PROVIDER:-openai}      # openai | anthropic
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}      # openai | anthropic | codex
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-}                 # 비우면 공급자 기본 모델 (gpt-6.2-sol / claude-opus-5-5)
+      LLM_MODEL: ${LLM_MODEL:-}                 # 비우면 공급자 기본 모델 (gpt-6.2-sol / claude-opus-5-5 / gpt-6.2-sol)
       LLM_EFFORT: ${LLM_EFFORT:-medium}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-}   # 비우면 공급자 기본 (API 60초, codex 100초)
+    volumes:
+      # codex 공급자의 로그인 정보(auth.json)와 Codex CLI 상태 파일. 이미지의 CODEX_HOME에 붙는다.
+      # 호스트의 ~/.codex를 마운트하지 않는다: 컨테이너 전용 로그인을 따로 만들어 두 곳이 같은 토큰을 갱신하다 충돌하는 일을 피한다
+      # 로그인: docker compose exec -it analytics_api codex login --device-auth   (docs/llm_summary.md)
+      - codex_home:/home/appuser/.codex
     ports:
       # 호출하면 과금될 수 있는 서비스라 내 PC(127.0.0.1)에서만 열어 둔다
       - "127.0.0.1:8001:8001"
@@ -127,3 +133,4 @@ services:
 volumes:
   postgres_data:
   n8n_data:
+  codex_home:     # 비밀값(구독 로그인)이 들어 있다. `docker compose down -v`로 지우면 다시 로그인해야 한다

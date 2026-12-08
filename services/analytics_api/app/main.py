@@ -26,9 +26,10 @@ app = FastAPI(
 @app.get("/health", tags=["health"])
 def health() -> dict:
     s = get_settings()
-    # Key 값은 절대 돌려주지 않는다. 켜져 있는지만 알려 준다
+    # Key·로그인 정보는 절대 돌려주지 않는다. 준비됐는지만 알려 준다
+    # (llm_key_configured: openai/anthropic은 Key 있음, codex는 CLI 설치 + 로그인 파일 있음)
     return {"status": "ok", "llm_enabled": s.llm_enabled, "llm_provider": s.llm_provider,
-            "llm_key_configured": bool(s.api_key), "llm_model": s.llm_model}
+            "llm_key_configured": s.credentials_configured(), "llm_model": s.llm_model}
 
 
 @app.post("/v1/anomaly-summaries", response_model=SummaryResponse, tags=["summaries"])
@@ -36,8 +37,8 @@ def summarize(data: AnomalyInput) -> SummaryResponse:
     settings = get_settings()
     if not settings.llm_enabled:
         return _template(data, "disabled")
-    if not settings.api_key:
-        return _template(data, "no_api_key")
+    if not settings.credentials_configured():
+        return _template(data, settings.missing_credentials_reason)
     try:
         summary, meta = summarize_with_llm(data, settings)
     except LLMFailure as e:

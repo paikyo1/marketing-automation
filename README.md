@@ -58,7 +58,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe scripts\n8n_setup.py   # n8n Credential·워크플로우 등록·게시
 ```
 
-> LLM 요약은 기본으로 꺼져 있다. 켜려면 `.env`에 API Key와 `LLM_ENABLED=true`를 넣는다(유료, [llm_summary.md §3](docs/llm_summary.md)).
+> LLM 요약은 기본으로 꺼져 있다. 켜려면 `.env`에 API Key와 `LLM_ENABLED=true`를 넣는다(유료, [llm_summary.md §3](docs/llm_summary.md)). ChatGPT(Codex) 구독이 있으면 `LLM_PROVIDER=codex`로 API Key 없이 쓸 수 있다(구독 한도 차감, [§3-1](docs/llm_summary.md)).
 
 > `n8n_setup.py`가 WF0(일일 파이프라인)을 게시하므로, n8n 컨테이너가 켜져 있으면 **매일 09:00(KST)에 자동으로 실행**된다(Mock API만 호출). 원하지 않으면 n8n UI에서 WF0을 Unpublish한다.
 
