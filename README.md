@@ -1,0 +1,50 @@
+# Marketing Automation Pipeline
+
+광고 매체(Google Ads형, Meta Ads형)와 자사몰 주문 데이터를 **n8n**으로 매일 자동 수집하고, **PostgreSQL** 마트에서 KPI를 집계·검증한 뒤, 이상 징후가 감지되면 **LLM 요약**과 함께 **Slack**과 **Google Sheets**로 전달하는 업무 자동화 프로젝트입니다.
+
+> ⚠️ 이 프로젝트는 학습·포트폴리오용입니다. 광고 매체·자사몰 API는 실제 API를 복제한 것이 아닌 **가상(Mock) API**이며, 모든 데이터는 결정적으로 생성된 가상 데이터입니다.
+
+## 해결하려는 업무 문제
+
+마케팅 담당자가 매일 아침 매체별 관리자 화면에서 전날 성과를 내려받아 스프레드시트로 정리하는 작업은
+- 매체마다 데이터 구조와 단위가 달라 수작업 정제가 필요하고,
+- 성과 급락을 사람이 눈으로 찾아야 하며,
+- 광고 매체 전환 수치가 며칠에 걸쳐 바뀌는 것을 반영하기 어렵습니다.
+
+자세한 내용: [요구사항 정의서](docs/requirements.md)
+
+## 아키텍처
+
+```mermaid
+flowchart LR
+    S["n8n Schedule<br/>09:00 KST"] --> C["수집<br/>Mock API 3종"]
+    C --> R[("raw")] --> K[("core")] --> M[("mart")]
+    M --> V["정합성 검증"] --> A["이상 감지 SQL"]
+    A --> L["LLM 요약<br/>(템플릿 대체)"]
+    L --> G["Google Sheets / CSV"]
+    L --> SL["Slack 알림"]
+    M --> MCP["MCP 서버 → AI 에이전트"]
+```
+
+상세: [architecture.md](docs/architecture.md)
+
+## 진행 상황
+
+| Phase | 내용 | 상태 |
+|---|---|---|
+| 0 | 저장소, 설계, 요구사항 정의 | ✅ |
+| 1 | Mock API (Google Ads형) | ⬜ |
+| 2 | Docker Compose + DB 스키마 | ⬜ |
+| 3 | n8n 수집·적재 워크플로우 | ⬜ |
+| 4 | 이상 감지 + Slack 알림 (MVP) | ⬜ |
+| 5~10 | 매체 확장, 오류 처리, 정합성, LLM, Sheets, MCP | ⬜ |
+
+전체 계획: [roadmap.md](docs/roadmap.md)
+
+## 기술 스택
+
+Python · FastAPI · n8n · PostgreSQL · Docker Compose · Google Sheets API · Slack Incoming Webhook · LLM API · MCP · pytest
+
+## 문서
+
+- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md)

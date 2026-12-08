@@ -1,0 +1,33 @@
+# 비밀값 — 절대 커밋 금지
+.env
+.env.*
+!.env.example
+*.pem
+*service-account*.json
+credentials*.json
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# 실행 산출물 (샘플만 커밋)
+output/**
+!output/sample_reports/
+!output/sample_alerts/
+!output/**/.gitkeep
+!output/**/sample_*
+
+# 로컬 도구
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log

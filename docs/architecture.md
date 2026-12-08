@@ -1,0 +1,128 @@
+# 시스템 아키텍처
+
+> 이 프로젝트의 광고 매체·자사몰 API는 **학습용 가상 API(Mock)** 다. 공식 Google Ads / Meta Marketing API를 복제한 것이 아니며, 실제 API에서 흔히 보이는 구조적 특징만 흉내 낸다.
+
+## 1. 전체 구성
+
+```mermaid
+flowchart LR
+    subgraph EXT["외부 세계 (mock_api, 실제 환경에서는 외부 서비스)"]
+        GA["Google Ads형 API<br/>cost_micros, 중첩 구조"]
+        MA["Meta Ads형 API<br/>문자열 숫자, actions 배열, 커서 페이지"]
+        ST["자사몰 주문 API<br/>주문 단위, UTM"]
+        SLK["Slack Webhook 수신기"]
+    end
+
+    subgraph ORCH["n8n (오케스트레이션)"]
+        T["Schedule 09:00 KST<br/>Manual / Webhook<br/>run_date"]
+        WF1["WF1 수집·적재"]
+        WF2["WF2 분석·리포팅"]
+        WFE["WF-Error"]
+    end
+
+    subgraph DB["PostgreSQL: marketing DB"]
+        RAW[("raw<br/>jsonb 원본")]
+        CORE[("core<br/>표준화 fact/dim")]
+        MART[("mart<br/>KPI, anomaly")]
+        OPS[("ops<br/>runs, DQ, 격리, 알림 이력")]
+    end
+
+    AN["analytics_api<br/>LLM 요약 / 템플릿 대체<br/>CSV 출력"]
+    LLM["LLM API<br/>(동의 후 사용)"]
+    GS["Google Sheets<br/>(동의 후 사용)"]
+    MCP["MCP 서버<br/>읽기 전용 도구"]
+    AG["Claude 등 AI 에이전트"]
+
+    T --> WF1
+    WF1 -- "HTTP + API Key<br/>pagination, retry" --> GA & MA & ST
+    WF1 --> RAW
+    RAW -- "SQL 표준화 UPSERT" --> CORE
+    CORE -- "SQL 집계" --> MART
+    WF1 --> OPS
+    WF1 --> WF2
+    WF2 -- "이상 감지 SQL" --> MART
+    WF2 -- HTTP --> AN
+    AN -.-> LLM
+    WF2 --> GS
+    WF2 -- "신규 이상만" --> SLK
+    WF2 --> OPS
+    WFE --> OPS
+    WFE --> SLK
+    MART --> MCP --> AG
+```
+
+## 2. 처리 단계
+
+| # | 단계 | 실행 위치 | 산출물 | 실패 시 |
+|---|---|---|---|---|
+| 1 | Trigger, `run_date` 결정 (기본: KST 전날) | n8n | run_date, 재수집 구간 `[run_date-6, run_date]` | - |
+| 2 | 실행 시작 기록 | n8n → Postgres | `ops.pipeline_runs` (status=running) | - |
+| 3 | 매체별 API 호출 | n8n HTTP Request | 페이지별 응답 | Retry(429/5xx), 최종 실패 시 status=failed + 알림 |
+| 4 | 응답 구조 검증 | n8n Code Node | 필수 필드·타입·페이지 완결성 확인 | 해당 매체 실패 처리 |
+| 5 | raw 적재 | n8n Postgres | `raw.*` (payload jsonb, run_id) | - |
+| 6 | 표준화 | SQL | `core.fact_ad_performance`, `core.fact_orders`, `core.dim_campaigns` | 규칙 위반 행 → `ops.quarantine_records` |
+| 7 | KPI 집계 | SQL | `mart.mart_daily_*_kpi` | - |
+| 8 | 정합성 검증 | SQL (+ pytest로 로직 검증) | `ops.data_quality_results` | 실패 시 리포팅 단계 보류·알림 |
+| 9 | 이상 감지 | SQL | `mart.mart_anomaly_alerts` | - |
+| 10 | 요약 생성 | analytics_api | 구조화 JSON 요약 | LLM 실패 / Key 없음 → 템플릿 요약 |
+| 11 | 리포트 갱신 | n8n Sheets / analytics_api CSV | 시트 4종 또는 CSV | CSV 대체 |
+| 12 | 알림 | n8n HTTP → Slack Webhook | 신규 이상 건 메시지 | `ops.notification_log`로 중복 방지 |
+
+## 3. 컨테이너와 네트워크
+
+```mermaid
+flowchart TB
+    subgraph HOST["Windows 호스트 (브라우저, VS Code, Claude)"]
+        B["localhost:5678 n8n UI<br/>localhost:8000/docs Mock API Swagger<br/>localhost:8001/docs analytics_api<br/>localhost:5432 Postgres"]
+    end
+    subgraph NET["docker compose 네트워크"]
+        N["n8n :5678"]
+        M["mock_api :8000"]
+        A["analytics_api :8001"]
+        P["postgres :5432<br/>DB: marketing, n8n"]
+    end
+    B --> N & M & A & P
+    N -- "http://mock_api:8000" --> M
+    N -- "http://analytics_api:8001" --> A
+    N -- "postgres:5432" --> P
+    A -- "postgres:5432" --> P
+```
+
+- 컨테이너끼리는 **서비스 이름**으로 통신한다. n8n 안에서 `localhost:8000`을 부르면 n8n 컨테이너 자기 자신을 가리키므로 실패한다.
+- 볼륨: `postgres_data`, `n8n_data`. 컨테이너를 다시 만들어도 데이터와 워크플로우가 유지된다.
+- 같은 Postgres 인스턴스 안에서 업무 DB(`marketing`)와 n8n 메타데이터 DB(`n8n`)를 분리하고, 계정도 따로 둔다(MCP용 읽기 전용 계정 포함).
+
+## 4. 핵심 설계 결정과 이유
+
+| 결정 | 대안 | 선택 이유 |
+|---|---|---|
+| 판단 로직은 SQL / FastAPI, n8n은 흐름만 | n8n Code Node에 모두 구현 | pytest로 테스트 가능, 재사용 가능, n8n 2.x는 Execute Command 노드가 기본 비활성화 |
+| ELT (raw jsonb 보존) | n8n에서 변환 후 core에 바로 적재 | 원본이 남아 있어 표준화 로직이 바뀌어도 재처리 가능, 매체 응답 변경 추적 |
+| `run_date` + 최근 7일 재수집 | 전날만 수집 | 광고 매체 전환은 며칠에 걸쳐 갱신됨. 재수집 + UPSERT로 최신 값 유지 |
+| 결정적 Mock 데이터 | 매번 랜덤 생성 | 같은 날짜는 항상 같은 값 → 테스트·데모 재현 가능 |
+| LLM 공급자 1개 + 템플릿 대체 | 3개 공급자 동시 지원 | 키 없이도 전체 흐름이 동작, 복잡도 최소화. 공급자 교체 지점만 분리 |
+| Sheets는 서비스 계정 | OAuth2 | 로컬 환경에서 리다이렉트·토큰 갱신 문제 없음. 시트 공유만 하면 됨 |
+| MCP는 고정된 도구만 제공 | 임의 SQL 실행 도구 | 읽기 전용, 파라미터 검증, 개인정보 차단 → 안전한 에이전트 연동 |
+
+## 5. 디렉터리 구조
+
+원본 브리프의 구조에서 `services/` 아래로 서비스를 모으고, `analytics_api`·`mcp_server`·`ops` 스키마를 추가했다. 이유: Python 실행 위치를 명확히 하고(§4) 서비스별 Dockerfile을 독립시키기 위해서다.
+
+```
+pipeline/                      # GitHub: marketing-automation
+├─ CLAUDE.md, README.md, docker-compose.yml, .env.example, .gitignore, .gitattributes
+├─ services/
+│  ├─ mock_api/                # 외부 세계: 광고 매체·자사몰·Slack 수신기
+│  │  ├─ app/ (main.py, routes/, schemas/, data_generator/)
+│  │  ├─ tests/, Dockerfile, requirements.txt
+│  ├─ analytics_api/           # 내부: LLM 요약, 템플릿 대체, CSV 출력
+│  └─ mcp_server/              # 확장: AI 에이전트용 읽기 전용 도구
+├─ database/
+│  ├─ init/                    # DB·계정·스키마 생성
+│  ├─ raw/  core/  marts/  ops/
+│  └─ validation/              # 정합성 검증 SQL
+├─ n8n/workflows/              # Import용 JSON
+├─ tests/                      # 통합 테스트 (DB, E2E)
+├─ docs/
+└─ output/sample_reports/, output/sample_alerts/
+```

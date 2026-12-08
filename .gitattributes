@@ -1,0 +1,5 @@
+# Windows에서 작업해도 컨테이너(Linux)에서 실행되는 파일이 깨지지 않도록 LF로 통일
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.gif binary
