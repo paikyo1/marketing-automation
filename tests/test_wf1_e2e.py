@@ -119,3 +119,10 @@ def test_mart_preview_shows_scenario_day(two_runs):
     generic = next(r for r in preview if r["campaign_name"] == "일반키워드_검색")
     # 시나리오 S2(입찰가 급등) 날짜: 평소 CPC 약 714원 → 약 1,327원
     assert 1250 <= float(generic["cpc"]) <= 1400
+
+
+def test_calls_wf2_after_load(two_runs):
+    # 적재가 끝나면 WF2(이상 감지·알림)를 run_date와 함께 호출한다 (waitForSubWorkflow: 실패하면 WF1도 실패)
+    run_data = two_runs[0]["data"]["resultData"]["runData"]
+    assert "이상 감지·알림 호출" in run_data
+    assert run_data["이상 감지·알림 호출"][0]["executionStatus"] == "success"

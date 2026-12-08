@@ -85,6 +85,7 @@ flowchart LR
     A[수동 실행] --> B["실행 파라미터<br/>Set"] --> C["기준일 계산<br/>Set + Expression"] --> D["실행 기록 시작<br/>Postgres"]
     D --> E["Google Ads 조회<br/>HTTP Request"] --> F["응답 검증<br/>Code"] --> G["raw 적재<br/>Postgres"]
     G --> H["core 표준화<br/>Postgres: 함수 호출"] --> I["실행 기록 완료<br/>Postgres"] --> J["mart 확인<br/>Postgres"]
+    I --> K["이상 감지·알림 호출<br/>Execute Workflow → WF2"]
 ```
 
 | 노드 | 하는 일 | 출력 |
@@ -98,14 +99,114 @@ flowchart LR
 | core 표준화 | `SELECT * FROM core.load_google_ads(run_id)` | `{rows_in_payload, facts_upserted, campaigns_upserted}` |
 | 실행 기록 완료 | `status = success`, 행 수 기록 | 1 item |
 | mart 확인 | 기준일 캠페인 KPI 조회 (눈으로 확인용) | 캠페인 수만큼 item |
+| 이상 감지·알림 호출 | WF2를 `run_date`와 함께 실행하고 끝날 때까지 기다림 (Phase 4) | WF2 마지막 노드 출력 |
 
 **현재 한계 (Phase 5에서 보완)**: 중간에 실패하면 `pipeline_runs`가 `running`으로 남는다. 재시도·페이지네이션·Schedule Trigger·Error Workflow는 아직 없다.
+
+## 2-1. WF2 이상 감지·알림 구조 (Phase 4)
+
+파일: [n8n/workflows/wf2_detect_alert.json](../n8n/workflows/wf2_detect_alert.json). 판정 규칙은 [anomaly_detection.md](anomaly_detection.md).
+
+```mermaid
+flowchart LR
+    A[수동 실행] --> B["실행 파라미터"] --> C["기준일 계산"]
+    T["WF1에서 호출<br/>Execute Workflow Trigger"] --> C
+    C --> D["이상 감지<br/>Postgres: detect_anomalies"] --> E["미발송 알림 조회<br/>Postgres: 뷰"]
+    E --> F["Slack 메시지 생성<br/>Code: Block Kit"] --> G["Slack 전송<br/>HTTP POST"]
+    G -- 성공 출력 --> H["발송 기록<br/>Postgres"]
+    G -- 오류 출력 --> X["전송 실패 처리<br/>Stop and Error"]
+```
+
+| 노드 | 하는 일 |
+|---|---|
+| 수동 실행 / WF1에서 호출 | 트리거가 두 개다. 손으로 특정 날짜를 재처리할 때와 WF1이 적재 후 호출할 때 |
+| 기준일 계산 | `$json.run_date`(WF1이 넘김) → `run_date_override`(수동) → KST 어제 순서로 하나를 고른다 |
+| 이상 감지 | `SELECT * FROM mart.detect_anomalies($1)`. 판정은 전부 SQL |
+| 미발송 알림 조회 | `ops.v_pending_slack_alerts`에서 그날의 미발송 알림. 캠페인 1개 = 1 item |
+| Slack 메시지 생성 | 숫자·문장은 SQL이 만든 값을 쓰고, 여기서는 Block Kit 배치만 한다. 대상이 없으면 빈 배열을 반환한다 → **다음 노드가 실행되지 않는다** (IF 노드 없이 분기) |
+| Slack 전송 | `POST {{ $env.SLACK_WEBHOOK_URL }}`. item마다 1번 요청 |
+| 발송 기록 | 성공한 item의 `alert_ids`를 `ops.notification_log`에 기록 |
+| 전송 실패 처리 | 실패한 item이 있으면, 성공분 기록이 끝난 뒤 실행을 실패로 표시 |
+
+### n8n에서 '분기'를 만드는 세 가지 방법
+
+| 방법 | 여기서 쓴 곳 | 언제 |
+|---|---|---|
+| item이 0개가 되게 하기 | Slack 메시지 생성이 `[]` 반환 | "보낼 게 없으면 끝" 같은 단순 종료. n8n은 입력 item이 없으면 노드를 실행하지 않는다 |
+| IF / Switch 노드 | (안 씀) | 조건에 따라 **다른 일**을 해야 할 때. UI에서 분기가 눈에 보이는 장점 |
+| 노드의 오류 출력 (`On Error → Continue (using error output)`) | Slack 전송 | 실패한 item만 따로 처리할 때. 성공한 item은 정상 출력으로 계속 간다 |
+
+### Execute Workflow (하위 워크플로우 호출)
+
+Airflow로 치면 `TriggerDagRunOperator(wait_for_completion=True)`에 가깝다.
+
+- 호출하는 쪽(WF1): **Execute Workflow** 노드. `Workflow Inputs`에 `run_date`를 매핑하고 `Wait For Sub-Workflow Completion`을 켰다. WF2가 실패하면 WF1 실행도 실패로 표시된다. 적재는 이미 커밋됐으므로 데이터는 남는다.
+- 호출받는 쪽(WF2): **Execute Workflow Trigger**(UI 이름: *When Executed by Another Workflow*). `Input data mode = Define using fields below`로 `run_date`(string)를 받는다.
+- **n8n 2.x부터는 하위 워크플로우가 '게시(Publish)'된 상태여야** 호출된다. 초안만 있으면 `Workflow is not active and cannot be executed`. UI에서는 편집기 오른쪽 위 **Publish**, CLI는 `n8n publish:workflow --id=WF2DetectAlert01`. `scripts/n8n_setup.py`는 import한 뒤 자동으로 게시한다(import가 게시 상태를 풀기 때문).
+- 게시하면 그 시점의 버전이 고정된다. **WF2를 UI에서 고친 뒤에는 다시 Publish해야** WF1에서 호출할 때 반영된다. 수동 실행(편집기의 Execute)은 초안을 실행하므로 둘이 다르게 동작할 수 있다.
+
+## 2-2. Slack Incoming Webhook
+
+### 개념
+
+Webhook은 "이벤트가 생기면 **상대가 정해 둔 URL로 HTTP 요청을 보내는**" 방식이다. 방향에 따라 두 가지가 있다.
+
+| | 누가 URL을 갖나 | 예 |
+|---|---|---|
+| **Incoming** Webhook (이번 Phase) | 받는 쪽(Slack)이 URL을 발급하고, 우리가 그 URL로 POST | 알림 보내기 |
+| Outgoing / 우리 서버의 Webhook | 우리가 URL을 열고(n8n Webhook Trigger), 상대가 이벤트를 POST | 결제 완료 통지, Phase 9의 리포트 요청 |
+
+Slack Incoming Webhook 요청과 응답:
+
+```http
+POST https://hooks.slack.com/services/T000/B000/XXXXXXXX
+Content-Type: application/json
+
+{"text": "미리보기·알림용 대체 문구", "blocks": [ ...Block Kit... ]}
+```
+
+| 응답 | 의미 | 대응 |
+|---|---|---|
+| `200` + 본문 `ok` (text/plain, JSON 아님) | 성공 | 발송 기록 |
+| `400 invalid_payload`, `400 no_text` | 요청 본문 문제 | 재시도해도 같음. 코드 수정 |
+| `403 invalid_token`, `404 no_service` | URL이 틀렸거나 폐기됨 | 재시도 무의미. URL 재발급 |
+| `429` | 속도 제한 (채널당 대략 초당 1건) | `Retry-After`만큼 기다렸다 재시도 (Phase 5) |
+
+- **인증 헤더가 없다. URL 자체가 비밀번호다.** 그래서 URL을 워크플로우 JSON, 로그, 스크린샷에 남기면 안 된다. 노출되면 Slack 앱 설정에서 폐기하고 새로 발급한다.
+- `text`와 `blocks`를 같이 보내면 채널에는 blocks가, 모바일 푸시·알림 미리보기에는 text가 보인다.
+- Mock 수신기(`POST /mock/slack/webhook/{토큰}`)는 위 상태 코드와 응답 형식을 똑같이 흉내 낸다. 받은 메시지는 `GET http://localhost:8000/mock/slack/messages`로 본다.
+
+### Block Kit
+
+메시지를 블록 배열로 꾸미는 Slack의 JSON 형식이다. 이 프로젝트는 `header`(제목), `section`(mrkdwn 본문: `*굵게*`, `• 목록`), `divider`, `context`(작은 회색 글씨)만 쓴다. 모양은 [Block Kit Builder](https://app.slack.com/block-kit-builder)에 JSON을 붙여 넣어 미리 볼 수 있다(로그인 필요, 전송되지는 않음).
+
+### Webhook URL을 n8n에 전달하는 방법
+
+URL이 비밀값이므로 `.env` → 컨테이너 환경변수 `SLACK_WEBHOOK_URL` → HTTP 노드에서 `{{ $env.SLACK_WEBHOOK_URL }}`로 읽는다.
+
+n8n 3.x는 기본으로 노드에서 `$env`를 읽지 못하게 막는다. 그래서 `docker-compose.yml`에 `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`를 넣었다. **위험**: 워크플로우를 편집할 수 있는 사람은 `$env`로 n8n 컨테이너의 **모든** 환경변수(`N8N_ENCRYPTION_KEY`, DB 비밀번호 포함)를 읽을 수 있다. 이 프로젝트는 로컬에서 혼자 쓰고 그 값들이 이미 내 `.env`에 있으므로 허용했다.
+
+여러 사람이 쓰는 환경이라면 다음 중 하나를 쓴다.
+
+| 대안 | 방법 | 비고 |
+|---|---|---|
+| Slack 앱 Bot Token + n8n Slack Credential | Slack 노드의 *Send Message* (`chat.postMessage`) | 토큰이 Credential에 암호화 저장된다. 실무에서 가장 일반적 |
+| n8n External Secrets / Variables | Vault, AWS Secrets Manager 등과 연동 | 유료(Enterprise) 기능 |
+| URL을 n8n 밖에서 붙이기 | n8n은 내부 중계 API(예: `analytics_api`)만 호출하고 그 서비스가 Slack으로 보냄 | 서비스가 하나 늘어난다 |
+
+### 실제 Slack으로 바꾸기 (Phase 8, 선택, **동의 후**)
+
+1. https://api.slack.com/apps → *Create New App* → *From scratch* → 워크스페이스 선택.
+2. *Incoming Webhooks* 켜기 → *Add New Webhook* → 채널 선택 → URL 복사.
+3. `.env`의 `SLACK_WEBHOOK_URL`을 그 URL로 바꾸고 `docker compose up -d`(n8n 재생성).
+4. 무료 플랜에서도 쓸 수 있고 호출 비용은 없다. 다만 **실제 외부로 데이터가 나가므로** 캠페인 이름·성과 수치가 Slack에 저장된다는 점을 확인하고 진행한다.
 
 ## 3. 워크플로우 등록 방법
 
 ### 방법 A: 스크립트로 import (빠름)
 ```powershell
 .\.venv\Scripts\python.exe scripts\n8n_setup.py   # Credential 2개 + n8n/workflows/*.json
+# 하위 워크플로우(WF2)는 import 후 자동으로 Publish
 ```
 - Credential 비밀값은 `.env`에서 읽어 임시 파일로 import한 뒤 즉시 삭제한다.
 - 같은 ID로 덮어쓰므로 여러 번 실행해도 된다. **단, UI에서 수정한 워크플로우도 JSON 내용으로 덮어쓴다.** UI에서 고친 내용은 먼저 export해 JSON 파일에 반영한다(아래 §5).
@@ -194,3 +295,4 @@ docker compose exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=WF1Inge
 ```
 - `n8n execute`는 실행 중인 서버와 별개로 **새 n8n 프로세스**를 띄운다. 서버가 이미 Task Broker 포트 5679를 쓰고 있으므로 다른 포트를 지정해야 한다(지정하지 않으면 `port 5679 is already in use`).
 - CLI 실행은 입력값을 넘길 수 없다. 그래서 E2E 테스트([tests/test_wf1_e2e.py](../tests/test_wf1_e2e.py))는 `run_date_override`를 고정한 테스트용 사본(`[E2E 테스트용] WF1`)을 import해 실행한다.
+- 트리거가 둘 이상인 워크플로우(WF2)는 CLI가 Manual Trigger가 아닌 트리거에서 시작할 수 있다. WF2 테스트용 사본([tests/test_wf2_e2e.py](../tests/test_wf2_e2e.py))은 Execute Workflow Trigger를 지우고 import한다.

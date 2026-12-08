@@ -267,6 +267,51 @@
       },
       "notes": "기준일 캠페인 KPI 미리보기",
       "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "WF2DetectAlert01",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $json.run_date }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "f1acac07-d4cd-5d26-8d27-840837942bb3",
+      "name": "이상 감지·알림 호출",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1980,
+        220
+      ],
+      "notes": "WF2 실행 (run_date 전달)",
+      "notesInFlow": true
     }
   ],
   "connections": {
@@ -363,6 +408,11 @@
         [
           {
             "node": "mart 확인",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "이상 감지·알림 호출",
             "type": "main",
             "index": 0
           }

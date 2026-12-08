@@ -1,0 +1,335 @@
+{
+  "id": "WF2DetectAlert01",
+  "name": "WF2 이상 감지·알림",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "f5984aa4-44c4-52f0-98bb-ecb06498669e",
+      "name": "수동 실행",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "p1",
+              "name": "run_date_override",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "235ee68a-430e-5241-8788-7e64a1a9b04f",
+      "name": "실행 파라미터",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "평가할 날짜 (비우면 어제)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "run_date",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "4c5899fb-31e1-5f78-8504-74736f944d62",
+      "name": "WF1에서 호출",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        220,
+        220
+      ],
+      "notes": "WF1이 적재를 마치면 run_date를 넘겨 호출",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "run_date",
+              "type": "string",
+              "value": "={{ $json.run_date || $json.run_date_override || $today.minus({ days: 1 }).toISODate() }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "1e02309f-dc01-5a5b-9a4f-d1de20711ff4",
+      "name": "기준일 계산",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "두 트리거 중 어느 쪽이든 run_date 하나로 통일",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT evaluated_campaigns, open_alerts, new_alerts, cleared_alerts, $1::date::text AS run_date\n  FROM mart.detect_anomalies($1::date);",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_date ] }}"
+        }
+      },
+      "id": "ac7c1178-62e9-5f07-b979-1defac5a83cd",
+      "name": "이상 감지",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "SQL 함수: 규칙 평가 → mart_anomaly_alerts UPSERT",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT stat_date::text AS stat_date, source, account_id, campaign_id, campaign_name, channel_type,\n       alert_ids, alerts, context\n  FROM ops.v_pending_slack_alerts\n WHERE stat_date = $1::date\n ORDER BY campaign_id;",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_date ] }}"
+        }
+      },
+      "id": "896f505f-b7c4-5391-871d-9c4a79fb534c",
+      "name": "미발송 알림 조회",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "notification_log에 없는 open 알림만 (재실행 중복 방지)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 미발송 알림(캠페인 단위 1행 = item 1개)을 Slack 메시지로 만든다.\n// 숫자·문장은 SQL이 이미 만들었다 (fmt_metric, summary_text). 여기서는 '배치'만 한다.\n// 조회 결과가 0행이면 Postgres 노드가 빈 결과 표시용 item을 낼 수 있으므로 alert_ids가 있는 것만 쓴다.\nconst out = [];\nfor (const item of $input.all()) {\n  const a = item.json;\n  if (!Array.isArray(a.alert_ids) || a.alert_ids.length === 0) continue;\n\n  const lines = a.alerts.map(\n    (x) => `• *${x.label}* ${x.baseline_fmt} → ${x.current_fmt} (*${x.change_fmt}*)`\n  );\n  // 같은 확인 항목이 여러 지표에 걸쳐 나오므로 중복 제거\n  const checks = [...new Set(a.alerts.flatMap((x) => x.check_items ?? []))];\n  const base = a.context?.baseline_period ?? [];\n  const sig = a.context?.significance;\n\n  const blocks = [\n    { type: 'header', text: { type: 'plain_text', text: `광고 이상 감지 | ${a.campaign_name}` } },\n    {\n      type: 'section',\n      text: {\n        type: 'mrkdwn',\n        text: `*${a.stat_date}* · ${a.source} · ${a.channel_type}\\n` +\n              `기준: 직전 7일 (${base[0] ?? '?'} ~ ${base[1] ?? '?'})`,\n      },\n    },\n    { type: 'section', text: { type: 'mrkdwn', text: lines.join('\\n') } },\n    { type: 'section', text: { type: 'mrkdwn', text: a.alerts.map((x) => x.summary).join('\\n') } },\n  ];\n  if (sig) {\n    blocks.push({\n      type: 'context',\n      elements: [{ type: 'mrkdwn', text: `전환 ${sig.observed}건 (기준 효율이면 약 ${sig.expected}건, z=${sig.z})` }],\n    });\n  }\n  if (checks.length) {\n    blocks.push({ type: 'divider' });\n    blocks.push({\n      type: 'section',\n      text: { type: 'mrkdwn', text: '*확인해 볼 것*\\n' + checks.map((c) => `• ${c}`).join('\\n') },\n    });\n  }\n  blocks.push({\n    type: 'context',\n    elements: [{ type: 'mrkdwn', text: `규칙 기반 템플릿 요약 · alert_id ${a.alert_ids.join(', ')}` }],\n  });\n\n  out.push({\n    json: {\n      alert_ids: a.alert_ids,\n      campaign_name: a.campaign_name,\n      // text는 알림 미리보기·blocks를 못 그리는 클라이언트용 대체 문구\n      payload: { text: `[광고 이상] ${a.campaign_name} ${a.stat_date}: ` + a.alerts.map((x) => `${x.label} ${x.change_fmt}`).join(', '), blocks },\n    },\n  });\n}\nreturn out;\n"
+      },
+      "id": "49b9704d-9061-544a-b87a-2f6197b48cf3",
+      "name": "Slack 메시지 생성",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "notes": "캠페인 1개 = 메시지 1개 (Block Kit)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "d524da64-635c-58d8-84ed-277e63674629",
+      "name": "Slack 전송",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        0
+      ],
+      "notes": "Incoming Webhook (URL은 .env → $env)",
+      "notesInFlow": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ops.notification_log (alert_id, channel, n8n_execution_id, response)\nSELECT unnest(string_to_array($1, ',')::bigint[]), 'slack', $2, $3\nON CONFLICT (alert_id, channel) DO NOTHING\nRETURNING alert_id;",
+        "options": {
+          "queryReplacement": "={{ [ $('Slack 메시지 생성').item.json.alert_ids.join(','), $execution.id, $json.data ] }}"
+        }
+      },
+      "id": "b2161ea2-3a2a-5e56-9a39-ba4c10988a6d",
+      "name": "발송 기록",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1540,
+        -100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "전송 성공한 알림만 기록",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ 'Slack 전송 실패: ' + $('Slack 메시지 생성').item.json.campaign_name + ' / ' + ($json.error?.message ?? JSON.stringify($json.error)) }}"
+      },
+      "id": "6e4ed2a8-4e4c-5017-8628-08d04b4c25b7",
+      "name": "전송 실패 처리",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        120
+      ],
+      "notes": "성공분 기록 후 실행을 실패로 표시",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "수동 실행": {
+      "main": [
+        [
+          {
+            "node": "실행 파라미터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 파라미터": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "기준일 계산": {
+      "main": [
+        [
+          {
+            "node": "이상 감지",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "이상 감지": {
+      "main": [
+        [
+          {
+            "node": "미발송 알림 조회",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "미발송 알림 조회": {
+      "main": [
+        [
+          {
+            "node": "Slack 메시지 생성",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack 메시지 생성": {
+      "main": [
+        [
+          {
+            "node": "Slack 전송",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF1에서 호출": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack 전송": {
+      "main": [
+        [
+          {
+            "node": "발송 기록",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "전송 실패 처리",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

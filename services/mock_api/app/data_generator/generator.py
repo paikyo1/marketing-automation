@@ -89,7 +89,9 @@ def generate_campaign_day(campaign: Campaign, d: date, seed: int) -> DailyMetric
     trend = (1.0 + campaign.monthly_spend_growth) ** (days_since_start / 30)
 
     # 난수 호출 순서를 고정해야 결과가 재현된다 (분기와 무관하게 항상 같은 순서로 뽑는다)
-    n_spend, n_cpm, n_ctr, n_cvr, n_aov = (_noise(rng, s) for s in (0.08, 0.05, 0.08, 0.15, 0.10))
+    # 전환 수는 아래에서 포아송으로 뽑으므로 우연한 변동은 이미 들어 있다. CVR 잡음(σ)은 그 위의
+    # '하루 단위 추가 변동'만 작게 둔다 (Phase 4에서 0.15 → 0.05로 축소: 과도한 오탐의 원인이었음)
+    n_spend, n_cpm, n_ctr, n_cvr, n_aov = (_noise(rng, s) for s in (0.08, 0.05, 0.08, 0.05, 0.10))
 
     cost = round(campaign.daily_budget * DOW_SPEND[d.weekday()] * trend * mult.spend * n_spend)
     if cost <= 0:

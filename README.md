@@ -36,7 +36,7 @@ flowchart LR
 | 1 | Mock API (Google Ads형) | ✅ |
 | 2 | Docker Compose + DB 스키마 | ✅ |
 | 3 | n8n 수집·적재 워크플로우 | ✅ |
-| 4 | 이상 감지 + Slack 알림 (MVP) | ⬜ |
+| 4 | 이상 감지 + Slack 알림 (MVP) | ✅ |
 | 5~10 | 매체 확장, 오류 처리, 정합성, LLM, Sheets, MCP | ⬜ |
 
 전체 계획: [roadmap.md](docs/roadmap.md)
@@ -60,6 +60,7 @@ python -m venv .venv
 | n8n 편집기 | http://localhost:5678 (최초 접속 시 소유자 계정 생성) |
 | Mock API Swagger | http://localhost:8000/docs |
 | PostgreSQL | `localhost:5442` / DB `marketing` |
+| Mock Slack 수신함 | http://localhost:8000/mock/slack/messages (WF2가 보낸 알림) |
 
 테스트:
 
@@ -74,4 +75,4 @@ Python · FastAPI · n8n · PostgreSQL · Docker Compose · Google Sheets API ·
 
 ## 문서
 
-- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [n8n 가이드](docs/n8n_guide.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)
+- [프로젝트 브리프](docs/project_brief.md) · [아키텍처](docs/architecture.md) · [API 명세](docs/api_specification.md) · [데이터 명세](docs/data_dictionary.md) · [n8n 가이드](docs/n8n_guide.md) · [이상 감지](docs/anomaly_detection.md) · [로드맵](docs/roadmap.md) · [요구사항](docs/requirements.md) · [트러블슈팅](docs/troubleshooting.md) · [실습 과제](docs/exercises.md)

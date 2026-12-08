@@ -386,3 +386,174 @@ http://localhost:5678 에 다시 접속해 과제 2-2에서 만든 계정으로 
 3. 의도된 설계다. 광고 매체의 전환 수치는 며칠에 걸쳐 갱신되므로(어트리뷰션 지연) 최근 7일을 다시 받아 덮어써야 최신 값이 유지된다. 하루 49행 수준이라 비용도 작다. 매체 API에 호출 한도가 빡빡하다면 재수집 구간을 줄이거나 최근 3일만 매일 받고 7일은 주 1회 받는 식으로 조정한다.
 4. 실무에서는 남기는 편이 좋다. "API가 이상한 응답을 줬다"는 증거가 되고, 원인 분석에 쓸 수 있다. Phase 6에서 검증 실패 데이터를 `ops.quarantine_records`에 격리하는 방식으로 다룬다.
 </details>
+
+---
+
+## Phase 4. 이상 감지와 Slack 알림 (MVP)
+
+> 준비: `docker compose up -d --wait`, `.\.venv\Scripts\python.exe scripts\n8n_setup.py --workflows`
+> 참고 문서: [anomaly_detection.md](anomaly_detection.md), [n8n_guide.md §2-1, §2-2](n8n_guide.md)
+> 아래 SQL은 `docker compose exec postgres psql -U marketing_etl -d marketing`에서 실행한다.
+
+### 과제 4-1. Mock Slack으로 Webhook 직접 보내 보기
+**목표**: Incoming Webhook이 "URL로 JSON을 POST하는 것"뿐이라는 것과, 응답 형식(JSON이 아닌 `ok`)을 확인한다.
+
+**진행 방법** (PowerShell)
+```powershell
+$token = (Select-String -Path .env -Pattern '^MOCK_SLACK_WEBHOOK_TOKEN=(.*)$').Matches[0].Groups[1].Value
+$url = "http://localhost:8000/mock/slack/webhook/$token"
+
+# (a) 정상
+Invoke-WebRequest -Method Post -Uri $url -ContentType 'application/json; charset=utf-8' `
+  -Body ([Text.Encoding]::UTF8.GetBytes('{"text":"테스트 메시지"}')) | Select-Object StatusCode, Content
+# (b) 토큰 틀림
+try { Invoke-WebRequest -Method Post -Uri "http://localhost:8000/mock/slack/webhook/wrong" -ContentType 'application/json' -Body '{"text":"x"}' } catch { $_.Exception.Response.StatusCode.value__; $_.ErrorDetails.Message }
+# (c) 내용 없음
+try { Invoke-WebRequest -Method Post -Uri $url -ContentType 'application/json' -Body '{}' } catch { $_.Exception.Response.StatusCode.value__; $_.ErrorDetails.Message }
+
+# 받은 메시지 보기
+Invoke-RestMethod http://localhost:8000/mock/slack/messages | ConvertTo-Json -Depth 10
+```
+
+**확인할 점**: 세 요청의 상태 코드와 본문은? (b)와 (c) 중 재시도해서 해결될 수 있는 것이 있는가?
+
+<details>
+<summary>정답·해설</summary>
+
+| 요청 | 상태 코드 | 본문 |
+|---|---|---|
+| (a) | 200 | `ok` |
+| (b) | 403 | `invalid_token` |
+| (c) | 400 | `no_text` |
+
+- 본문이 JSON이 아니라 평문이다. HTTP 노드의 응답 형식을 `Text`로 둔 이유다. JSON으로 파싱하려 하면 오류가 난다.
+- (b)와 (c) 모두 **재시도해도 결과가 같다**. 요청 자체가 틀렸기 때문이다. 재시도가 의미 있는 것은 429(속도 제한)와 5xx(일시 장애)뿐이다. Phase 1의 과제 1-3과 같은 판단이다.
+- `$token`을 화면에 출력하지 않은 점에 주의한다. Webhook URL은 그 자체로 비밀번호다.
+</details>
+
+### 과제 4-2. WF2를 시나리오 날짜로 실행하고 중복 방지 확인
+**목표**: 완료 기준(알림 1건, 재실행 시 중복 없음)을 UI에서 직접 확인한다.
+
+**진행 방법**
+1. 기존 알림과 수신함을 비운다.
+   ```sql
+   DELETE FROM mart.mart_anomaly_alerts WHERE stat_date = '2026-11-10';  -- notification_log는 CASCADE로 함께 삭제
+   ```
+   ```powershell
+   Invoke-RestMethod -Method Delete http://localhost:8000/mock/slack/messages
+   ```
+2. n8n에서 `WF2 이상 감지·알림` 열기 → `실행 파라미터`의 `run_date_override`에 `2026-11-10` → **Execute workflow**.
+3. 각 노드의 item 수를 확인하고, `Invoke-RestMethod http://localhost:8000/mock/slack/messages`로 메시지를 본다.
+4. 한 번 더 실행한다. 이번에는 어느 노드까지 실행되는가?
+5. DB에서 확인한다.
+   ```sql
+   SELECT alert_id, campaign_id, metric, round(change_rate * 100) AS pct, status, summary_text
+     FROM mart.mart_anomaly_alerts WHERE stat_date = '2026-11-10';
+   SELECT * FROM ops.notification_log ORDER BY notification_id DESC LIMIT 5;
+   ```
+
+<details>
+<summary>정답·해설</summary>
+
+- 첫 실행: `이상 감지` 1 item(`new_alerts` 1) → `미발송 알림 조회` 1 item → 메시지 1건(일반키워드_검색, 광고비 +90%) → `발송 기록` 1 item.
+- 두 번째 실행: `이상 감지`는 `new_alerts` 0, `open_alerts` 1. `미발송 알림 조회`는 0행이고, 그 뒤 노드는 실행되지 않는다(회색). 메시지는 1건 그대로다.
+- 중복을 막는 장치는 두 겹이다.
+  1. `mart_anomaly_alerts`의 UNIQUE(날짜, 캠페인, 지표) + UPSERT: 재평가해도 알림 행이 늘지 않는다.
+  2. `notification_log`의 UNIQUE(alert_id, channel) + 뷰의 `NOT EXISTS`: 이미 보낸 알림은 다시 조회되지 않는다.
+- 1만 있으면 매번 같은 알림을 다시 보내고, 2만 있으면 재평가 때마다 새 alert_id가 생겨 새 알림으로 착각한다.
+</details>
+
+### 과제 4-3. 임계값을 바꿔 보고 알림 해제(cleared) 관찰하기
+**목표**: 규칙이 데이터(테이블)로 관리된다는 것과, 재평가 시 알림 상태가 어떻게 변하는지 본다.
+
+**진행 방법**
+1. 광고비 규칙을 +100%로 올리고 같은 날짜를 다시 평가한다.
+   ```sql
+   UPDATE ops.anomaly_rules SET threshold = 1.0 WHERE metric = 'spend';
+   SELECT * FROM mart.detect_anomalies('2026-11-10');
+   SELECT metric, status, last_evaluated_at FROM mart.mart_anomaly_alerts WHERE stat_date = '2026-11-10';
+   ```
+2. 원래대로 되돌린다. **DDL 재적용이 파일 값으로 덮어쓴다**는 것도 같이 확인한다.
+   ```powershell
+   docker compose exec postgres sh /ddl/apply_ddl.sh
+   ```
+   ```sql
+   SELECT metric, threshold FROM ops.anomaly_rules WHERE metric = 'spend';
+   SELECT * FROM mart.detect_anomalies('2026-11-10');
+   ```
+
+**확인할 점**: 다시 `open`이 된 알림은 Slack으로 또 나가는가?
+
+<details>
+<summary>정답·해설</summary>
+
+- 기준을 올리면 `cleared_alerts` 1, 상태가 `cleared`로 바뀐다. 행은 지우지 않는다(이력).
+- 되돌리면 같은 행(같은 alert_id)이 다시 `open`이 된다. `notification_log`에 이미 그 alert_id가 있으므로 **다시 보내지 않는다**.
+- 이것이 바람직한지는 상황에 따라 다르다. "해제됐다가 다시 발생"을 새 사건으로 보고 싶다면 해제 시 행을 남기고 재발생 시 새 행을 만드는 설계가 필요하다(예: UNIQUE에 `episode` 번호 추가).
+- 규칙의 원본은 SQL 파일이다(`ON CONFLICT DO UPDATE`). DB에서 직접 바꾼 값은 다음 배포 때 사라지므로, 실험이 끝나면 파일을 고치고 커밋하는 것이 정식 경로다.
+</details>
+
+### 과제 4-4. 유의성 조건이 없으면 어떻게 되나
+**목표**: 변화율만으로 판정할 때의 오탐을 직접 세어 본다.
+
+**진행 방법**
+1. 9/8~12/7 전체 데이터가 core에 있어야 한다. WF1을 여러 날짜로 실행하는 대신 SQL로 평가만 반복한다(데이터가 부족하면 결과가 적게 나온다. 그래도 경향은 보인다).
+   ```sql
+   BEGIN;
+   UPDATE ops.anomaly_rules SET significance_z = NULL;        -- 유의성 조건 끄기
+   DELETE FROM mart.mart_anomaly_alerts;
+   SELECT d::date, r.*
+     FROM generate_series((SELECT min(stat_date) + 7 FROM core.fact_ad_performance),
+                          (SELECT max(stat_date) FROM core.fact_ad_performance), interval '1 day') d,
+          LATERAL mart.detect_anomalies(d::date) r;   -- (함수(...)).* 는 함수가 컬럼 수만큼 호출될 수 있다
+   SELECT count(*) AS alerts, count(DISTINCT (stat_date, campaign_id)) AS messages
+     FROM mart.mart_anomaly_alerts WHERE status = 'open';
+   ROLLBACK;   -- 실험이므로 되돌린다
+   ```
+2. `UPDATE` 줄을 빼고(유의성 조건 켠 상태) 한 번 더 실행해 비교한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- 9/1~12/7이 모두 적재된 상태라면 유의성 조건 없이 메시지 약 120건, 켜면 6건이 나온다([anomaly_detection.md §4](anomaly_detection.md)).
+- 핵심은 **같은 -30%라도 근거가 되는 건수가 다르다**는 것이다. 전환 300건 중 -30%는 거의 확실한 변화지만, 20건 중 -30%(14건)는 흔한 우연이다. 변화율 규칙은 이 차이를 모른다.
+- `BEGIN … ROLLBACK`으로 감싼 이유: 규칙 테이블과 알림 테이블을 바꾸는 실험을 해도 실제 상태에는 남기지 않기 위해서다. 함수 안의 temp 테이블도 트랜잭션과 함께 사라진다.
+</details>
+
+### 과제 4-5. Slack 메시지 모양 바꾸기
+**목표**: Code 노드와 Block Kit을 수정해 보고, 수정한 워크플로우를 git에 반영하는 흐름을 익힌다.
+
+**진행 방법**
+1. `Slack 메시지 생성` 노드를 열고, 헤더 앞에 지표 수에 따라 이모지를 붙인다(예: 지표 2개 이상이면 `:rotating_light:`, 아니면 `:warning:`).
+2. 노드 위의 **Execute step**으로 이 노드만 실행해 OUTPUT의 `payload`를 확인한다(앞 노드 출력이 남아 있어야 함. 없으면 과제 4-2의 1번부터).
+3. 만족스러우면 편집기 ⋯ → **Download**로 JSON을 받아 `n8n/workflows/wf2_detect_alert.json`과 `git diff`로 비교한다.
+4. 변경을 버릴 거라면 `scripts\n8n_setup.py --workflows`로 파일 버전을 다시 import한다.
+
+<details>
+<summary>정답·해설</summary>
+
+```javascript
+const icon = a.alerts.length >= 2 ? ':rotating_light:' : ':warning:';
+// header의 text를 `${icon} 광고 이상 감지 | ${a.campaign_name}` 으로
+```
+- Slack 이모지 코드(`:warning:`)는 `plain_text`에서도 `emoji: true`(기본값)이면 그림으로 바뀐다. Mock 수신기는 문자열 그대로 저장한다.
+- WF2는 하위 워크플로우라 **Publish해야** WF1에서 호출할 때 반영된다. 편집기에서 수동 실행하면 초안이 실행되므로 "수동으로는 되는데 WF1에서 호출하면 예전 모양"이라는 혼란이 생길 수 있다.
+- Download한 JSON은 노드 id, 위치, `versionId` 같은 필드가 달라 diff가 커질 수 있다. 실제로 바뀐 것은 `jsCode` 한 줄인지 확인하고 커밋한다.
+</details>
+
+### 생각해 볼 질문 4-6
+1. 이상 감지를 n8n Code 노드가 아니라 SQL 함수로 만든 이유는?
+2. "전송 → 기록" 순서(at-least-once)를 택했다. 반대로 "기록 → 전송"(at-most-once)이 나은 알림은 어떤 것일까?
+3. S3 2일차(10/15)는 탐지되지 않았다. 연속된 이상을 잡으려면 기준 기간을 어떻게 바꿀 수 있을까? 그 대가는?
+4. WF1이 7일을 재수집한 뒤 같은 날짜를 다시 평가하면, 이미 보낸 알림이 `cleared`가 될 수 있다. 사용자에게 무엇을 알려야 할까?
+5. 광고비 0원(S5)을 이상 감지에서 제외했다. 이 사건은 누가, 어떻게 알려야 할까?
+
+<details>
+<summary>정답·해설</summary>
+
+1. 판정은 숫자 계산이고 같은 데이터에 대해 항상 같은 답이 나와야 한다. SQL 함수는 pytest로 시나리오별 결과를 고정해 검증할 수 있고(`tests/test_detect_anomalies.py`), 전체 기간 재평가 같은 실험도 쿼리 한 줄로 된다. n8n은 "언제, 무엇을 순서대로"만 맡는다(아키텍처 원칙).
+2. 같은 알림이 두 번 가면 피해가 큰 경우다. 예: 고객에게 가는 SMS·이메일, 결제 요청, 다른 시스템의 주문 생성. 이런 곳은 at-most-once로 하거나, 받는 쪽이 멱등 키(요청 ID)로 중복을 걸러 내게 한다. 내부 운영 알림은 한 번 더 가는 것이 놓치는 것보다 낫다.
+3. 기준 기간을 평가일 직전이 아니라 며칠 띄운다(예: `run_date-10 ~ run_date-4`). 직전 이상이 기준에 섞이지 않지만, 최근의 정상적인 변화(시즌, 예산 증액)를 늦게 반영해 다른 오탐이 생긴다. 또는 이미 open인 알림이 있는 날을 기준 기간에서 제외하는 방법도 있다.
+4. "어제 보낸 알림이 재수집 후 해소됐다"는 후속 메시지(스레드 답글)를 보내거나, 일일 요약에 해제 목록을 넣는다. 근본적으로는 전환이 충분히 집계된 뒤(예: 3일 후)에 평가하는 것이 낫다. 대신 알림이 늦어진다. Phase 5~6에서 다룬다.
+5. "집행이 멈췄다"는 운영 사건이다. 성과 이상과 다른 채널·담당자에게, 다른 규칙(예: 활성 캠페인인데 광고비 0원 또는 행 없음)으로 알린다. 그리고 "수집 실패로 행이 없음"과 "수집은 됐는데 실제로 0원"을 `ops.pipeline_runs`로 구분해야 한다(Phase 5~6).
+</details>

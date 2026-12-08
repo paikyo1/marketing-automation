@@ -37,7 +37,9 @@ cd services\mock_api
 | GET | `/mock/scenarios` | 없음 | **Mock 전용**: 심어 둔 시나리오(정답지) |
 | GET | `/api/meta-ads/campaigns` | - | Phase 5 예정 |
 | GET | `/api/store/orders` | - | Phase 5 예정 |
-| POST | `/mock/slack/webhook` | - | Phase 4 예정 |
+| POST | `/mock/slack/webhook/{token}` | URL 경로의 토큰 | **Mock Slack**: Incoming Webhook 수신기 |
+| GET | `/mock/slack/messages?limit=50` | 없음 | **Mock 전용**: 받은 메시지 (최신순, 최대 500개 보관) |
+| DELETE | `/mock/slack/messages` | 없음 | **Mock 전용**: 받은 메시지 비우기 |
 
 ### GET /api/google-ads/campaigns
 
@@ -135,9 +137,31 @@ cd services\mock_api
 | ID | 기간 | 대상 | 내용 | 규칙 기반 감지 기대 |
 |---|---|---|---|---|
 | S1 | 11/20~11/30 | 전체 | 프로모션: 광고비 ×1.2, CVR ×1.35, 객단가 ×0.9 | 없음. 단, **종료 직후 기준값이 부풀려져 하락 오탐 가능** |
-| S2 | 11/10 | 일반키워드_검색 | 입찰가 급등: 광고비 ×1.9, CPM ×1.6 | 광고비↑, ROAS↓, CPA↑ |
+| S2 | 11/10 | 일반키워드_검색 | 입찰가 급등: 광고비 ×1.9, CPM ×1.6 | 광고비↑ (ROAS↓, CPA↑도 변하지만 전환 수가 적어 유의성 미달) |
 | S3 | 10/14~10/15 | PMax_전체상품 | 랜딩 오류 가정: CVR ×0.5 | 첫날 CVR↓, ROAS↓, CPA↑. **둘째 날은 기준값에 첫날이 섞여 약하게 보임** |
 | S4 | 10/20~11/19 | 쇼핑_베스트셀러 | 소재 피로도: CTR이 서서히 ×0.6 | 일 단위 규칙으로는 잡기 어려움 → Z-score 비교 대상 |
 | S5 | 11/15 | 유튜브_브랜드인지도 | 집행 중단: 0으로 채워진 행 | 누락이 아니라 **실제 0** |
 
-정답지는 `GET /mock/scenarios`로도 확인할 수 있다.
+정답지는 `GET /mock/scenarios`로도 확인할 수 있다. Phase 4 규칙으로 실제 감지한 결과는 [anomaly_detection.md §4](anomaly_detection.md)에 있다(S2는 광고비만, S3는 첫날만).
+
+## 6. Mock Slack 수신기 (Phase 4)
+
+실제 Slack Incoming Webhook의 요청·응답 형식을 흉내 낸다. 토큰은 `.env`의 `MOCK_SLACK_WEBHOOK_TOKEN`.
+
+```http
+POST /mock/slack/webhook/{token}
+Content-Type: application/json
+
+{"text": "대체 문구", "blocks": [...]}
+```
+
+| 상태 | 본문 (text/plain) | 상황 |
+|---|---|---|
+| 200 | `ok` | 수신 성공 |
+| 400 | `invalid_payload` | JSON 객체가 아님 |
+| 400 | `no_text` | `text`와 `blocks`가 모두 없음 |
+| 403 | `invalid_token` | 토큰 불일치 |
+| 404 | `no_service` | 서버에 토큰이 설정되지 않음 (실제 Slack: 폐기된 Webhook) |
+
+- 다른 API와 달리 오류 형식이 JSON이 아니라 **평문 코드**다. 실제 Slack이 그렇게 응답하기 때문이다.
+- 메시지는 메모리에만 보관한다. `mock_api` 컨테이너가 재시작되면 사라진다.

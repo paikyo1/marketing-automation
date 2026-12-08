@@ -10,7 +10,7 @@
 | 1 | Mock API 최소본 (Google형 1개, 결정적 생성기, 시나리오, API Key, 날짜 범위, `/health`, Swagger) | HTTP 메서드·상태 코드, 쿼리 파라미터, API Key 인증 헤더, OpenAPI, Pydantic 검증 | pytest 통과, Swagger 호출 | ✅ |
 | 2 | Docker Compose (postgres, mock_api, n8n) + 최소 스키마 + `ops.pipeline_runs` | Compose 네트워크·서비스 이름 DNS, 볼륨, 환경변수 주입, healthcheck | `docker compose up` 한 번으로 기동 | ✅ |
 | 3 | n8n WF1 최소본 (Manual + `run_date` → 수집 → raw → core → mart) | Node·Workflow, items 데이터 구조, Expression, Credential, HTTP Request / Postgres 노드, Airflow DAG와의 비교 | 같은 날짜 재실행 시 중복 0 | ✅ |
-| 4 | 규칙 이상 감지 SQL + 템플릿 요약 + Slack Mock 알림 → **MVP** | Incoming Webhook 개념, 알림 멱등성, IF / Switch 분기 | 시나리오 날짜에 알림 1건, 재실행 시 중복 없음 | ⬜ |
+| 4 | 규칙 이상 감지 SQL + 템플릿 요약 + Slack Mock 알림 → **MVP** | Incoming Webhook 개념, 알림 멱등성, IF / Switch 분기 | 시나리오 날짜에 알림 1건, 재실행 시 중복 없음 | ✅ |
 | 5 | Meta형·자사몰 추가, 표준화, Pagination, 429/500, Retry, 최근 N일 재수집, Schedule, Error Workflow | 오프셋 vs 커서 페이지네이션, 재시도·백오프·`Retry-After`, Timeout, 멱등성, 어트리뷰션 지연 | 오류 시나리오에서 재시도 또는 실패 기록·알림 | ⬜ |
 | 6 | KPI 마트 전체 + 정합성 검증 + 격리 | 광고 KPI 해석, 기여 매출 vs 실매출, 누락과 0 구분 | 검증 리포트, pytest / SQL 테스트 | ⬜ |
 | 7 | `analytics_api` LLM 요약 + 템플릿 대체 | LLM API 요청 구조, 구조화 출력(JSON 스키마), 토큰·비용, 실패 처리, 데이터 최소화 | Key 없이 동작, **동의 후** 실제 호출 | ⬜ |
