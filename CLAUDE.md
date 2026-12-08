@@ -8,7 +8,8 @@
 
 ## 작업 원칙
 - Phase를 순서대로 진행한다([docs/roadmap.md](docs/roadmap.md)). 한 번에 모든 코드를 만들지 않는다.
-- Phase 시작 시 목적과 개념을 먼저 설명하고, 끝나면 테스트 → 사용자 실습 과제 제시 → 학습 확인 후 다음 Phase로 넘어간다.
+- Phase 시작 시 목적과 개념을 먼저 설명하고, 끝나면 테스트한다.
+- 실습 과제는 [docs/exercises.md](docs/exercises.md)에 Phase별로 추가한다(진행 방법 + 펼쳐 보는 정답·해설 + 생각해 볼 질문). 사용자는 나중에 한꺼번에 실습하므로, 과제를 추가한 뒤 사용자 확인을 기다리지 않고 다음 Phase로 진행해도 된다.
 - 새 라이브러리는 도입 이유를 설명하고, 실제 설치된 버전 기준으로 버전을 고정한다. Docker 이미지에 `latest` 금지.
 - 기존 파일을 수정하면 무엇을 왜 바꿨는지 설명한다.
 - 오류의 원인과 해결 과정은 [docs/troubleshooting.md](docs/troubleshooting.md)에 기록한다.
@@ -31,3 +32,6 @@
 
 ## 환경
 Windows 11, VS Code, Docker Desktop(WSL2), Python 3.12, Git Bash / PowerShell. 경로는 `C:\Users\paiky\pipeline`.
+- 실행: `docker compose up -d --build --wait` (postgres, mock_api, n8n). 호스트 포트: n8n 5678, mock_api 8000, Postgres **5442**(5432는 다른 프로젝트가 사용). 컨테이너 간에는 `postgres:5432`, `mock_api:8000`.
+- 테스트: 루트 `.venv`. 루트에서 `pytest`(DB 통합), `services/mock_api`에서 `pytest`(단위). Git Bash에서 Python 한글 출력은 `PYTHONUTF8=1`, 컨테이너 경로 인자는 `MSYS_NO_PATHCONV=1`.
+- DDL 변경 후 재적용: `docker compose exec postgres sh /ddl/apply_ddl.sh` (모든 DDL은 멱등).
