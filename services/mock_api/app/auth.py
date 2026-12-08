@@ -10,7 +10,7 @@
 import secrets
 
 from fastapi import Depends, Security
-from fastapi.security import APIKeyHeader
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import Settings, get_settings
 from .errors import ApiError
@@ -30,3 +30,23 @@ def require_api_key(
         raise ApiError(401, "X-API-Key 헤더가 없습니다.")
     if not secrets.compare_digest(api_key.encode(), settings.api_key.encode()):
         raise ApiError(401, "API Key가 올바르지 않습니다.")
+
+
+# --- Meta형 API: Bearer 토큰 -------------------------------------------------
+# "Authorization: Bearer <토큰>"은 OAuth 2.0에서 발급받은 액세스 토큰을 보내는 표준 방식(RFC 6750)이다.
+# API Key와 달리 토큰은 보통 만료 시간이 있고 권한 범위(scope)가 붙는다. 여기서는 고정 토큰으로 흉내만 낸다.
+bearer = HTTPBearer(auto_error=False, description="Meta형 API 액세스 토큰 (.env의 MOCK_META_ACCESS_TOKEN)")
+BEARER_CHALLENGE = {"WWW-Authenticate": 'Bearer realm="mock-meta"'}
+
+
+def require_bearer_token(
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    # 401 응답에 WWW-Authenticate 헤더로 '어떤 방식으로 인증해야 하는지' 알려 주는 것이 HTTP 규약이다
+    if credentials is None:
+        raise ApiError(401, "Authorization: Bearer 헤더가 없습니다.", headers=BEARER_CHALLENGE)
+    expected = settings.meta_access_token
+    if not expected or not secrets.compare_digest(credentials.credentials.encode(), expected.encode()):
+        raise ApiError(401, "액세스 토큰이 올바르지 않습니다.",
+                       headers={"WWW-Authenticate": 'Bearer realm="mock-meta", error="invalid_token"'})

@@ -35,8 +35,9 @@ cd services\mock_api
 | GET | `/health` | 없음 | 서버 상태, 조회 가능한 날짜 범위 |
 | GET | `/api/google-ads/campaigns` | `X-API-Key` | Google Ads형 캠페인 일별 성과 |
 | GET | `/mock/scenarios` | 없음 | **Mock 전용**: 심어 둔 시나리오(정답지) |
-| GET | `/api/meta-ads/campaigns` | - | Phase 5 예정 |
-| GET | `/api/store/orders` | - | Phase 5 예정 |
+| GET | `/api/meta-ads/campaigns` | `Authorization: Bearer` | Meta형 캠페인 일별 성과 (커서 페이지네이션) |
+| GET | `/api/store/orders` | `X-API-Key` | 자사몰 주문 (오프셋 페이지네이션) |
+| POST / GET / DELETE | `/mock/faults` | 없음 | **Mock 전용**: 장애 주입(429·500·503) 설정·조회·해제 |
 | POST | `/mock/slack/webhook/{token}` | URL 경로의 토큰 | **Mock Slack**: Incoming Webhook 수신기 |
 | GET | `/mock/slack/messages?limit=50` | 없음 | **Mock 전용**: 받은 메시지 (최신순, 최대 500개 보관) |
 | DELETE | `/mock/slack/messages` | 없음 | **Mock 전용**: 받은 메시지 비우기 |
@@ -79,6 +80,120 @@ cd services\mock_api
 | `campaign.status`는 **조회 시점의 현재 상태** | 과거 날짜 행에도 현재 상태가 붙는다. 일별 사실(fact)이 아니라 차원(dim) 속성으로 다룬다 |
 | 집행 안 한 날은 행 없음, 성과 0인 날은 0 행 | 누락과 0을 구분하는 근거 |
 
+### 공통: `as_of` (조회 시점)
+
+세 API 모두 `as_of=YYYY-MM-DD`를 받는다. "그날 조회했다면 받았을 응답"을 돌려준다. 생략하면 실제 오늘(KST)이다.
+
+- 조회 가능한 마지막 날짜는 `as_of`의 어제다.
+- **전환 지연**: 광고 클릭 뒤 구매가 며칠에 걸쳐 매체에 잡히는 현상을 흉내 낸다. 특정 날짜의 전환은 `as_of`가 지날수록 80% → 90% → 95% → 98% → 100%로 늘어나고, 5일이 지나면 확정된다. 그래서 파이프라인은 매일 **최근 N일을 다시 받아** 덮어쓴다(UPSERT).
+- **환불**: 자사몰 주문은 1~10일 뒤 `PAID → REFUNDED`로 바뀔 수 있다. 이것도 재수집으로 반영한다.
+- `as_of`를 생략한 Google 응답 값은 Phase 4까지와 같다(기존 테스트와 정답지 유지).
+
+### GET /api/meta-ads/campaigns
+
+| 파라미터 | 필수 | 형식 | 규칙 |
+|---|---|---|---|
+| `since`, `until` | ✅ | `YYYY-MM-DD` | Google의 `date_from`, `date_to`와 같은 규칙 (최대 92일) |
+| `limit` | | 1~100 | 페이지당 행 수, 기본 25 |
+| `after` | | 문자열 | 이전 응답의 `paging.cursors.after` |
+| `as_of` | | `YYYY-MM-DD` | 위 공통 설명 |
+
+인증은 `Authorization: Bearer {MOCK_META_ACCESS_TOKEN}`이다. 토큰이 없거나 틀리면 401과 `WWW-Authenticate: Bearer` 헤더를 돌려준다.
+
+응답 예시 (`limit=1`):
+
+```json
+{
+  "data": [
+    {
+      "account_id": "act_9876543210",
+      "campaign_id": "120200000000001",
+      "campaign_name": "전환_신규고객",
+      "objective": "OUTCOME_SALES",
+      "date_start": "2026-11-10", "date_stop": "2026-11-10",
+      "impressions": "32764", "clicks": "380", "spend": "289120",
+      "actions": [
+        {"action_type": "link_click", "value": "380"},
+        {"action_type": "purchase", "value": "13"},
+        {"action_type": "offsite_conversion.fb_pixel_purchase", "value": "13"}
+      ],
+      "action_values": [
+        {"action_type": "purchase", "value": "710682.69"},
+        {"action_type": "offsite_conversion.fb_pixel_purchase", "value": "710682.69"}
+      ]
+    }
+  ],
+  "paging": {
+    "cursors": {"before": "MDo3Y2NkYzI5Y2Fj", "after": "MTo3Y2NkYzI5Y2Fj"},
+    "next": "http://127.0.0.1:8000/api/meta-ads/campaigns?since=...&after=MTo3Y2NkYzI5Y2Fj"
+  }
+}
+```
+
+#### 커서 페이지네이션
+
+- 다음 페이지가 있으면 `paging.next`에 **완성된 URL**이 들어 있다. 그대로 호출하면 된다. 마지막 페이지에는 `next`가 없다.
+- 커서는 불투명한 문자열이다. 안에 조회 조건 서명이 들어 있어서, 다른 `since`·`until`·`as_of`에 커서를 붙이면 400(`after` 필드 오류)을 낸다.
+- 호스트는 요청의 Host 헤더를 따른다. n8n 컨테이너에서 부르면 `http://mock_api:8000/...`가 된다.
+
+#### Google과 다른 점 (표준화 단계에서 처리)
+
+| 항목 | Google | Meta | core 처리 |
+|---|---|---|---|
+| 계정 ID | `customer.id` | `act_` 접두사 붙음 | 접두사 제거 |
+| 광고비 | `costMicros` (×100만) | `spend` (원 단위 문자열) | 원 단위 numeric |
+| 전환 | `metrics.conversions` | `actions` 배열에서 찾기 | **`purchase`만** 사용. `offsite_conversion.fb_pixel_purchase`는 같은 구매를 픽셀 쪽에서 센 값이라 더하면 이중 집계 |
+| 날짜 | `segments.date` | `date_start` | |
+
+### GET /api/store/orders
+
+| 파라미터 | 필수 | 형식 | 규칙 |
+|---|---|---|---|
+| `date_from`, `date_to` | ✅ | `YYYY-MM-DD` | 주문일(KST) 기준, 최대 92일 |
+| `page` | | 1 이상 | 기본 1 |
+| `page_size` | | 1~500 | 기본 100 |
+| `as_of` | | `YYYY-MM-DD` | 위 공통 설명 |
+
+인증은 Google과 같은 `X-API-Key`다.
+
+```json
+{
+  "orders": [
+    {
+      "order_id": "ORD-20261110-0001",
+      "ordered_at": "2026-11-10T00:02:12+09:00",
+      "status": "PAID",
+      "refunded_at": null,
+      "product_id": "P003", "product_name": "기능성 반팔티",
+      "quantity": 1, "unit_price": 29000, "discount_amount": 0, "order_amount": 29000,
+      "utm": {"source": "google", "medium": "cpc", "campaign": "brand_search"}
+    }
+  ],
+  "pagination": {"page": 1, "page_size": 1, "total_count": 156, "total_pages": 156}
+}
+```
+
+- 오프셋 페이지네이션이다. `page`를 1부터 `total_pages`까지 올린다. 범위를 넘는 `page`는 빈 `orders`를 돌려준다.
+- `status`는 `PAID`, `CANCELLED`(당일 취소), `REFUNDED`(`refunded_at` 있음).
+- UTM 표기가 제각각이다: `facebook`·`fb`·`meta`·`instagram`, `Google`·`GOOGLE`, `CPC` 등. 광고 유입의 5%는 UTM이 빠져 있다. core에서 정규화하고 `channel_group`으로 분류한다([data_dictionary.md](data_dictionary.md)).
+
+### POST /mock/faults (장애 주입, Mock 전용)
+
+재시도·실패 처리를 시험하려고 지정한 API를 일부러 실패시킨다. 인증 검사 **뒤**에 적용되므로 인증 오류(401)가 장애보다 먼저다.
+
+```json
+{"target": "meta_ads", "status": 429, "count": 2, "skip": 0, "retry_after": 1}
+```
+
+| 필드 | 의미 |
+|---|---|
+| `target` | `google_ads`, `meta_ads`, `store_orders` |
+| `status` | `429`(한도 초과), `500`(서버 오류), `503`(일시 중단). 429·503은 `Retry-After` 헤더를 붙인다 |
+| `count` | 실패시킬 요청 수. 다 쓰면 자동으로 정상 복귀 |
+| `skip` | 실패시키기 전에 정상 처리할 요청 수. `skip: 1`이면 1페이지는 성공하고 2페이지부터 실패 (**페이지 중간 실패** 재현) |
+
+`GET /mock/faults`로 남은 횟수를 보고, `DELETE /mock/faults`로 모두 해제한다. 메모리에만 있으므로 컨테이너를 재시작해도 사라진다.
+
 ## 3. 오류 응답
 
 모든 오류는 같은 형식이다.
@@ -94,10 +209,13 @@ cd services\mock_api
 | 401 | `UNAUTHENTICATED` | 키 없음·불일치 | **재시도 금지**. Credential 확인 |
 | 403 | `PERMISSION_DENIED` | 다른 광고 계정 조회 | **재시도 금지**. 권한 요청 |
 | 404 | `NOT_FOUND` | 없는 경로 | URL 확인 |
-| 429 | `RESOURCE_EXHAUSTED` | 호출 한도 초과 (Phase 5) | **대기 후 재시도** (`Retry-After`) |
-| 500 | `INTERNAL` | 서버 오류 (Phase 5) | **횟수 제한을 두고 재시도** |
+| 429 | `RESOURCE_EXHAUSTED` | 호출 한도 초과 (`/mock/faults`로 재현) | **대기 후 재시도** (`Retry-After`) |
+| 500 | `INTERNAL` | 서버 오류 (`/mock/faults`로 재현) | **횟수 제한을 두고 재시도** |
+| 503 | `UNAVAILABLE` | 일시 중단 (`/mock/faults`로 재현) | **대기 후 재시도** (`Retry-After`) |
 
 핵심: **4xx는 "내 요청이 잘못됨"이라 같은 요청을 반복해도 결과가 같다. 5xx·429는 "지금 서버 사정"이라 기다렸다 다시 시도하면 성공할 수 있다.** 이 구분이 Phase 5의 Retry 설정 기준이 된다.
+
+> n8n 노드의 **Retry On Fail은 상태 코드를 구분하지 않는다.** 400·401도 똑같이 3번 시도한 뒤 실패한다. 결과(실패 기록·알림)는 같고 몇 초 늦어질 뿐이라 이 프로젝트에서는 그대로 쓴다. 4xx를 즉시 실패시키려면 HTTP 노드의 "Never Error" 옵션으로 응답을 받고 Code 노드에서 상태 코드별로 분기해야 한다([n8n_guide.md](n8n_guide.md)).
 
 ## 4. 기능별로 REST API에 필요한 이유
 
@@ -117,7 +235,7 @@ cd services\mock_api
 
 ## 5. 가상 데이터
 
-- 계정: `1234567890` (Google Ads형) / 데이터 시작일: 2026-09-01 / 마지막 날짜: 어제(KST)
+- 계정: `1234567890` (Google Ads형), `act_9876543210` (Meta형) / 데이터 시작일: 2026-09-01 / 마지막 날짜: 어제(KST)
 - 생성 방식: `random.Random("{seed}|google_ads|{campaign_id}|{date}")` → 같은 시드·날짜면 항상 같은 값
 - 요일 효과, 캠페인별 성과 차이, PMax 광고비 증가 추세(월 15%), 저예산·저전환 캠페인 포함
 
@@ -132,6 +250,17 @@ cd services\mock_api
 | 21000000007 | 일반키워드_테스트 | SEARCH | 소액, 10/15 시작 → 최소 기준 필터 대상 |
 | 21000000008 | 블프_프로모션 | PERFORMANCE_MAX | 11/20~11/30만 집행, 현재 PAUSED |
 
+Meta형 캠페인 (생성 방식은 같고 시드에 `meta_ads`가 들어간다):
+
+| 캠페인 ID | 이름 | 목표 | 특징 |
+|---|---|---|---|
+| 120200000000001 | 전환_신규고객 | OUTCOME_SALES | |
+| 120200000000002 | 리타게팅_장바구니 | OUTCOME_SALES | 고CVR·소규모 |
+| 120200000000003 | 어드밴티지_쇼핑 | OUTCOME_SALES | 최대 예산 |
+| 120200000000004 | 브랜드_도달 | OUTCOME_AWARENESS | 전환 적음 |
+
+자사몰 주문: 하루 약 150건, 상품 10종(`P001`~`P010`). 유입 채널 비율은 Google 30%, Meta 20%, 직접 20%, 자연 검색 15%, 네이버 광고 10%, 이메일 5%다. 주문 3%는 당일 취소, 5%는 1~10일 뒤 환불된다. 프로모션(S1) 기간에는 주문 ×1.35에 10% 할인이 붙는다.
+
 ### 심어 둔 시나리오 (정답지)
 
 | ID | 기간 | 대상 | 내용 | 규칙 기반 감지 기대 |
@@ -141,6 +270,9 @@ cd services\mock_api
 | S3 | 10/14~10/15 | PMax_전체상품 | 랜딩 오류 가정: CVR ×0.5 | 첫날 CVR↓, ROAS↓, CPA↑. **둘째 날은 기준값에 첫날이 섞여 약하게 보임** |
 | S4 | 10/20~11/19 | 쇼핑_베스트셀러 | 소재 피로도: CTR이 서서히 ×0.6 | 일 단위 규칙으로는 잡기 어려움 → Z-score 비교 대상 |
 | S5 | 11/15 | 유튜브_브랜드인지도 | 집행 중단: 0으로 채워진 행 | 누락이 아니라 **실제 0** |
+| S6 | 11/05 | Meta 어드밴티지_쇼핑 | 픽셀 누락 가정: 매체 집계 CVR ×0.3. **자사몰 실제 주문은 그대로** | CVR↓, ROAS↓, CPA↑. 매체 매출과 자사몰 매출을 따로 보는 이유 |
+
+S1(프로모션)은 Meta 캠페인과 자사몰 주문에도 적용된다.
 
 정답지는 `GET /mock/scenarios`로도 확인할 수 있다. Phase 4 규칙으로 실제 감지한 결과는 [anomaly_detection.md §4](anomaly_detection.md)에 있다(S2는 광고비만, S3는 첫날만).
 

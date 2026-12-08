@@ -46,6 +46,8 @@ services:
       MOCK_DATA_SEED: ${MOCK_DATA_SEED:-42}
       # Mock Slack 수신기의 Webhook URL 경로 토큰 (/mock/slack/webhook/<토큰>)
       MOCK_SLACK_WEBHOOK_TOKEN: ${MOCK_SLACK_WEBHOOK_TOKEN:?.env에 MOCK_SLACK_WEBHOOK_TOKEN 필요}
+      # Meta형 API의 Bearer 토큰 (Authorization: Bearer <토큰>)
+      MOCK_META_ACCESS_TOKEN: ${MOCK_META_ACCESS_TOKEN:?.env에 MOCK_META_ACCESS_TOKEN 필요}
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:

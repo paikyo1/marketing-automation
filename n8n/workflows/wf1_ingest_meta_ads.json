@@ -1,0 +1,402 @@
+{
+  "id": "WF1IngestMeta001",
+  "name": "WF1 수집·적재 (Meta Ads)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "d9c84005-19eb-5567-96b2-cc6effbbb167",
+      "name": "수동 실행",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "p1",
+              "name": "run_date_override",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "p2",
+              "name": "window_days",
+              "value": 7,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "f48f7445-a636-5b03-b391-fbf4a131c1a9",
+      "name": "실행 파라미터",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "재처리할 날짜를 run_date_override에 입력 (비우면 어제)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "run_date",
+              "type": "string"
+            },
+            {
+              "name": "window_days",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "c24538b1-dccb-5efd-b65e-471bbe15d4fa",
+      "name": "WF0에서 호출",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        220,
+        220
+      ],
+      "notes": "WF0이 run_date·window_days를 넘겨 호출",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "run_date",
+              "type": "string",
+              "value": "={{ ($json.run_date || $json.run_date_override || $today.minus({ days: 1 }).toISODate()) }}"
+            },
+            {
+              "id": "d2",
+              "name": "window_start",
+              "type": "string",
+              "value": "={{ DateTime.fromISO(($json.run_date || $json.run_date_override || $today.minus({ days: 1 }).toISODate())).minus({ days: ($json.window_days || 7) - 1 }).toISODate() }}"
+            },
+            {
+              "id": "d3",
+              "name": "window_end",
+              "type": "string",
+              "value": "={{ ($json.run_date || $json.run_date_override || $today.minus({ days: 1 }).toISODate()) }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "aaca4b9d-bad4-58a4-b8ab-39409e297d5a",
+      "name": "기준일 계산",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "run_date와 재수집 구간 [run_date-(N-1), run_date]",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ops.pipeline_runs\n  (workflow, source, run_date, window_start, window_end, status, n8n_execution_id)\nVALUES ('wf1_ingest', 'meta_ads', $1::date, $2::date, $3::date, 'running', $4)\nRETURNING run_id, run_date::text AS run_date, window_start::text AS window_start, window_end::text AS window_end;",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_date, $json.window_start, $json.window_end, $execution.id ] }}"
+        }
+      },
+      "id": "11fd33aa-e69e-5b40-b02c-69186a46e889",
+      "name": "실행 기록 시작",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "ops.pipeline_runs에 running 기록 (실패 시 WF9가 failed로 바꿈)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://mock_api:8000/api/meta-ads/campaigns",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "since",
+              "value": "={{ $json.window_start }}"
+            },
+            {
+              "name": "until",
+              "value": "={{ $json.window_end }}"
+            },
+            {
+              "name": "limit",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.paging.next }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.statusCode < 300 && !$response.body.paging?.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50,
+              "requestInterval": 200
+            }
+          }
+        }
+      },
+      "id": "37250b8a-fb6e-5f12-8dd6-68c4378f37f8",
+      "name": "Meta Ads 조회",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "mockMetaToken001",
+          "name": "Mock Meta Token"
+        }
+      },
+      "notes": "Bearer 토큰, paging.next를 따라 끝까지",
+      "notesInFlow": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Meta형 응답(페이지 = item)을 검증한다. 페이지가 빠지거나 중복되면 throw.\n// HTTP 노드의 페이지네이션은 페이지마다 item 하나를 낸다.\nconst run = $('실행 기록 시작').first().json;\nconst pages = $input.all().map((item) => item.json);\n// 페이지네이션 설정이 잘못되면 API 오류 본문({error: ...})이 '페이지'로 들어올 수 있다 → 명확한 메시지로 중단\nconst apiError = pages.find((p) => p.error);\nif (apiError) throw new Error(`API 오류 응답이 페이지로 들어왔습니다: ${apiError.error.code} ${apiError.error.message}`);\nconst errors = [];\nconst keys = new Set();\nconst isNumString = (v) => typeof v === 'string' && /^\\d+(\\.\\d+)?$/.test(v);\nlet rows = 0;\n\npages.forEach((p, i) => {\n  const last = i === pages.length - 1;\n  if (!Array.isArray(p.data)) { errors.push(`page ${i + 1}: data 배열이 없습니다`); return; }\n  // 페이지 완결성: 마지막 페이지만 paging.next가 없어야 한다\n  if (!last && !p.paging?.next) errors.push(`page ${i + 1}: 마지막 페이지가 아닌데 paging.next가 없습니다`);\n  if (last && p.paging?.next) errors.push('마지막 페이지에 paging.next가 남아 있습니다 (최대 페이지 수 도달?)');\n  p.data.forEach((r, j) => {\n    const at = `page ${i + 1}[${j}]`;\n    if (!r.account_id || !r.campaign_id) errors.push(`${at}: account_id 또는 campaign_id 누락`);\n    if (!r.date_start || r.date_start < run.window_start || r.date_start > run.window_end) {\n      errors.push(`${at}: 날짜 ${r.date_start}가 요청 구간 밖`);\n    }\n    for (const k of ['impressions', 'clicks', 'spend']) {\n      if (!isNumString(r[k])) errors.push(`${at}: ${k} 형식 오류 (${r[k]})`);\n    }\n    const key = `${r.campaign_id}|${r.date_start}`;\n    if (keys.has(key)) errors.push(`${at}: 중복 행 ${key} (커서가 되감겼을 가능성)`);\n    keys.add(key);\n    rows += 1;\n  });\n});\n\nif (errors.length) {\n  throw new Error(`응답 검증 실패 (${errors.length}건): ${errors.slice(0, 5).join(' | ')}`);\n}\n\nreturn pages.map((p, i) => ({\n  json: {\n    run_id: run.run_id,\n    page_no: i + 1,\n    request_params: { since: run.window_start, until: run.window_end, limit: 10 },\n    payload: p,\n    rows_fetched: rows,\n  },\n}));\n"
+      },
+      "id": "475f58ea-7698-5de1-992a-bf368eb49cb1",
+      "name": "응답 검증",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "notes": "구조·타입·페이지 완결성 검증",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO raw.raw_meta_ads (run_id, page_no, request_params, payload)\nVALUES ($1::bigint, $2::int, $3::jsonb, $4::jsonb)\nRETURNING raw_id, run_id, page_no;",
+        "options": {
+          "queryReplacement": "={{ [ $json.run_id, $json.page_no, JSON.stringify($json.request_params), JSON.stringify($json.payload) ] }}"
+        }
+      },
+      "id": "9bbc16f1-cd84-5ac1-b948-f93ef64aeb3e",
+      "name": "raw 적재",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1320,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "페이지(item)마다 1행",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM core.load_meta_ads($1::bigint);",
+        "options": {
+          "queryReplacement": "={{ [ $('응답 검증').first().json.run_id ] }}"
+        }
+      },
+      "id": "1418e957-24fd-5291-baed-31ca161efed8",
+      "name": "core 표준화",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "Execute Once: 페이지 수와 관계없이 1번만",
+      "notesInFlow": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE ops.pipeline_runs\n   SET status = 'success', rows_fetched = $2, rows_loaded = $3, finished_at = now()\n WHERE run_id = $1::bigint\nRETURNING run_id, status, rows_fetched, rows_loaded, run_date::text AS run_date;",
+        "options": {
+          "queryReplacement": "={{ [ $('응답 검증').first().json.run_id, $('응답 검증').first().json.rows_fetched, $json.facts_upserted ] }}"
+        }
+      },
+      "id": "9628103f-a513-5b4d-81c5-2e1dc073c496",
+      "name": "실행 기록 완료",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1760,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "status = success",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "수동 실행": {
+      "main": [
+        [
+          {
+            "node": "실행 파라미터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 파라미터": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "기준일 계산": {
+      "main": [
+        [
+          {
+            "node": "실행 기록 시작",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 기록 시작": {
+      "main": [
+        [
+          {
+            "node": "Meta Ads 조회",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Meta Ads 조회": {
+      "main": [
+        [
+          {
+            "node": "응답 검증",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "응답 검증": {
+      "main": [
+        [
+          {
+            "node": "raw 적재",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "raw 적재": {
+      "main": [
+        [
+          {
+            "node": "core 표준화",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "core 표준화": {
+      "main": [
+        [
+          {
+            "node": "실행 기록 완료",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF0에서 호출": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul",
+    "errorWorkflow": "WF9ErrorAlert001"
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

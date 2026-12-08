@@ -5,30 +5,33 @@
 
 from fastapi import APIRouter
 
-from ..data_generator.campaigns import GOOGLE_CAMPAIGNS
-from ..data_generator.scenarios import GOOGLE_SCENARIOS
+from ..data_generator.campaigns import GOOGLE_CAMPAIGNS, META_CAMPAIGNS
+from ..data_generator.scenarios import GOOGLE_SCENARIOS, META_SCENARIOS, Scenario
 
 router = APIRouter(prefix="/mock", tags=["mock-meta"])
 
 
+def _describe(s: Scenario, names: dict[str, str]) -> dict:
+    return {
+        "id": s.id,
+        "title": s.title,
+        "description": s.description,
+        "start": s.start.isoformat(),
+        "end": s.end.isoformat(),
+        "ramp": s.ramp,
+        "campaigns": ([{"id": cid, "name": names[cid]} for cid in s.campaign_ids]
+                      if s.campaign_ids else "ALL"),
+        "multipliers": {k: getattr(s, k) for k in ("spend", "cpm", "ctr", "cvr", "aov")
+                        if getattr(s, k) != 1.0},
+        "expected_anomalies": list(s.expected_anomalies),
+    }
+
+
 @router.get("/scenarios", summary="심어 둔 성과 변화 시나리오 목록 (Mock 전용)")
 def list_scenarios() -> dict:
-    names = {c.id: c.name for c in GOOGLE_CAMPAIGNS}
+    names = {c.id: c.name for c in GOOGLE_CAMPAIGNS + META_CAMPAIGNS}
     return {
-        "google_ads": [
-            {
-                "id": s.id,
-                "title": s.title,
-                "description": s.description,
-                "start": s.start.isoformat(),
-                "end": s.end.isoformat(),
-                "ramp": s.ramp,
-                "campaigns": ([{"id": cid, "name": names[cid]} for cid in s.campaign_ids]
-                              if s.campaign_ids else "ALL"),
-                "multipliers": {k: getattr(s, k) for k in ("spend", "cpm", "ctr", "cvr", "aov")
-                                if getattr(s, k) != 1.0},
-                "expected_anomalies": list(s.expected_anomalies),
-            }
-            for s in GOOGLE_SCENARIOS
-        ]
+        "google_ads": [_describe(s, names) for s in GOOGLE_SCENARIOS],
+        "meta_ads": [_describe(s, names) for s in META_SCENARIOS],
+        "store": [{"id": "S1_promo_black_friday", "description": "11/20~11/30 주문 수 ×1.35, 전 상품 10% 할인"}],
     }

@@ -15,9 +15,10 @@ flowchart LR
 
     subgraph ORCH["n8n (오케스트레이션)"]
         T["Schedule 09:00 KST<br/>Manual / Webhook<br/>run_date"]
-        WF1["WF1 수집·적재"]
+        WF0["WF0 일일 파이프라인<br/>(오케스트레이터)"]
+        WF1["WF1 수집·적재 ×3<br/>Google / Meta / 자사몰"]
         WF2["WF2 분석·리포팅"]
-        WFE["WF-Error"]
+        WFE["WF9 Error Workflow"]
     end
 
     subgraph DB["PostgreSQL: marketing DB"]
@@ -33,19 +34,21 @@ flowchart LR
     MCP["MCP 서버<br/>읽기 전용 도구"]
     AG["Claude 등 AI 에이전트"]
 
-    T --> WF1
-    WF1 -- "HTTP + API Key<br/>pagination, retry" --> GA & MA & ST
+    T --> WF0
+    WF0 --> WF1
+    WF1 -- "HTTP + API Key / Bearer<br/>pagination, retry" --> GA & MA & ST
     WF1 --> RAW
     RAW -- "SQL 표준화 UPSERT" --> CORE
     CORE -- "SQL 집계" --> MART
     WF1 --> OPS
-    WF1 --> WF2
+    WF0 --> WF2
     WF2 -- "이상 감지 SQL" --> MART
     WF2 -- HTTP --> AN
     AN -.-> LLM
     WF2 --> GS
     WF2 -- "신규 이상만" --> SLK
     WF2 --> OPS
+    WF1 -. "실패" .-> WFE
     WFE --> OPS
     WFE --> SLK
     MART --> MCP --> AG

@@ -1,0 +1,452 @@
+{
+  "id": "WF0DailyPipe0001",
+  "name": "WF0 일일 파이프라인",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "1685185c-d8c4-5312-8f3e-cd98db809c98",
+      "name": "매일 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -120
+      ],
+      "notes": "GENERIC_TIMEZONE=Asia/Seoul 기준. 게시(Publish)해야 동작",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {},
+      "id": "5310bc4b-f28f-5386-adb3-5d5732f3a286",
+      "name": "수동 실행",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "p1",
+              "name": "run_date_override",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "p2",
+              "name": "window_days",
+              "value": 7,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "850b1e09-a1ea-512c-b433-a3d9e34f8039",
+      "name": "실행 파라미터",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "재처리할 날짜 (비우면 어제)",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "run_date",
+              "type": "string",
+              "value": "={{ $json.run_date_override || $today.minus({ days: 1 }).toISODate() }}"
+            },
+            {
+              "id": "d2",
+              "name": "window_days",
+              "type": "number",
+              "value": "={{ $json.window_days || 7 }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "1ce25cf1-2c2c-5d38-b7d1-c6f6ba0c724e",
+      "name": "기준일 계산",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "WF1IngestGAds001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $('기준일 계산').first().json.run_date }}",
+            "window_days": "={{ $('기준일 계산').first().json.window_days }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "window_days",
+              "displayName": "window_days",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "0a8c9360-aa7e-5bc9-b417-3063e5deea93",
+      "name": "Google 수집",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        660,
+        0
+      ],
+      "notes": "실패해도 다음 단계 계속",
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "WF1IngestMeta001",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $('기준일 계산').first().json.run_date }}",
+            "window_days": "={{ $('기준일 계산').first().json.window_days }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "window_days",
+              "displayName": "window_days",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "47825307-c2c9-527f-82fd-5916610de185",
+      "name": "Meta 수집",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        880,
+        0
+      ],
+      "notes": "실패해도 다음 단계 계속",
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "WF1IngestStore01",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $('기준일 계산').first().json.run_date }}",
+            "window_days": "={{ $('기준일 계산').first().json.window_days }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "window_days",
+              "displayName": "window_days",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "e3d661b2-eb11-53bc-aa91-381e661935d3",
+      "name": "자사몰 수집",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1100,
+        0
+      ],
+      "notes": "실패해도 다음 단계 계속",
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "WF2DetectAlert01",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $('기준일 계산').first().json.run_date }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "28e5ce34-341c-5551-b330-09d26ec976f7",
+      "name": "이상 감지·알림",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1320,
+        0
+      ],
+      "notes": "적재된 소스로 판정",
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT ON (source) source, status, run_id, rows_fetched, rows_loaded, error_message\n  FROM ops.pipeline_runs\n WHERE workflow = 'wf1_ingest' AND run_date = $1::date\n ORDER BY source, run_id DESC;",
+        "options": {
+          "queryReplacement": "={{ [ $('기준일 계산').first().json.run_date ] }}"
+        }
+      },
+      "id": "98b45caa-5927-5d7a-b84f-905f43ac427b",
+      "name": "실행 결과",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "소스별 마지막 실행 상태",
+      "notesInFlow": true,
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "수동 실행": {
+      "main": [
+        [
+          {
+            "node": "실행 파라미터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 파라미터": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "기준일 계산": {
+      "main": [
+        [
+          {
+            "node": "Google 수집",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google 수집": {
+      "main": [
+        [
+          {
+            "node": "Meta 수집",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Meta 수집": {
+      "main": [
+        [
+          {
+            "node": "자사몰 수집",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "자사몰 수집": {
+      "main": [
+        [
+          {
+            "node": "이상 감지·알림",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "이상 감지·알림": {
+      "main": [
+        [
+          {
+            "node": "실행 결과",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "매일 09:00": {
+      "main": [
+        [
+          {
+            "node": "실행 파라미터",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul",
+    "errorWorkflow": "WF9ErrorAlert001"
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

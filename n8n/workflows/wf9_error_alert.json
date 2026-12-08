@@ -1,0 +1,159 @@
+{
+  "id": "WF9ErrorAlert001",
+  "name": "WF9 실패 알림 (Error Workflow)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "f1784f8b-a2b1-56af-b8f4-d1e498e3c5df",
+      "name": "실패 감지",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "다른 워크플로우의 settings.errorWorkflow가 이 ID",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Error Trigger 데이터에서 기록·알림에 쓸 값만 뽑는다.\n// execution.error에는 HTTP 오류라면 httpCode(상태 코드)와 description(응답 본문의 메시지)이 들어 있다.\n// (요청 헤더 같은 민감한 값은 n8n이 **hidden**으로 가린다. 그래도 context 전체를 Slack에 보내지는 않는다)\nconst e = $input.first().json;\nconst err = e.execution?.error ?? e.trigger?.error ?? {};\nconst parts = [\n  err.httpCode ? `HTTP ${err.httpCode}` : null,\n  err.message ?? '알 수 없는 오류',\n  err.description && err.description !== err.message ? `- ${err.description}` : null,\n].filter(Boolean);\nreturn [{\n  json: {\n    execution_id: e.execution?.id ?? '',\n    workflow_name: e.workflow?.name ?? e.workflow?.id ?? '',\n    failed_node: e.execution?.lastNodeExecuted ?? '',\n    error_text: parts.join(' ').slice(0, 900),\n    execution_url: e.execution?.url ?? null,\n  },\n}];\n"
+      },
+      "id": "cd8c7131-bf0f-528a-bda9-059c9a9192d4",
+      "name": "오류 정리",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE ops.pipeline_runs\n   SET status = 'failed', error_message = $2, finished_at = now()\n WHERE n8n_execution_id = $1 AND status = 'running'\nRETURNING run_id, source, run_date::text AS run_date;",
+        "options": {
+          "queryReplacement": "={{ [ $json.execution_id, '[' + $json.failed_node + '] ' + $json.error_text ] }}"
+        }
+      },
+      "id": "25cb856c-57f5-5eb3-b02e-bede1316e62e",
+      "name": "실행 기록 실패 처리",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgMarketingEtl01",
+          "name": "Postgres marketing (ETL)"
+        }
+      },
+      "notes": "running으로 남은 행을 failed로 (없으면 0행)",
+      "notesInFlow": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 실패 정보로 Slack 메시지를 만든다.\nconst f = $('오류 정리').first().json;\nconst runs = $input.all().map((i) => i.json).filter((r) => r.run_id);\nconst lines = [\n  `*워크플로우*: ${f.workflow_name}`,\n  `*실패 노드*: ${f.failed_node || '-'}`,\n  `*오류*: ${f.error_text}`,\n];\nif (runs.length) {\n  lines.push('*실행 기록*: ' + runs.map((r) => `${r.source} ${r.run_date} (run_id ${r.run_id}) → failed`).join(', '));\n}\nconst blocks = [\n  { type: 'header', text: { type: 'plain_text', text: `파이프라인 실패 | ${f.workflow_name}` } },\n  { type: 'section', text: { type: 'mrkdwn', text: lines.join('\\n') } },\n];\nif (f.execution_url) {\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `<${f.execution_url}|n8n 실행 기록 열기>` }] });\n}\nreturn [{ json: { payload: { text: `[파이프라인 실패] ${f.workflow_name}: ${f.error_text.slice(0, 120)}`, blocks } } }];\n"
+      },
+      "id": "71a4b28f-c95c-59d1-aabc-aca2e12d2d0e",
+      "name": "실패 메시지 생성",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "8c4362fc-19ad-56ee-82b4-78cc66a309ed",
+      "name": "Slack 실패 알림",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        0
+      ],
+      "notes": "성과 알림과 같은 Webhook",
+      "notesInFlow": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "실패 감지": {
+      "main": [
+        [
+          {
+            "node": "오류 정리",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "오류 정리": {
+      "main": [
+        [
+          {
+            "node": "실행 기록 실패 처리",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실행 기록 실패 처리": {
+      "main": [
+        [
+          {
+            "node": "실패 메시지 생성",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "실패 메시지 생성": {
+      "main": [
+        [
+          {
+            "node": "Slack 실패 알림",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

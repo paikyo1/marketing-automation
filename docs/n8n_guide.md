@@ -82,26 +82,27 @@ WF1에서 Code Node는 **응답 검증 하나뿐**이다. 검증 실패 시 `thr
 
 ```mermaid
 flowchart LR
-    A[수동 실행] --> B["실행 파라미터<br/>Set"] --> C["기준일 계산<br/>Set + Expression"] --> D["실행 기록 시작<br/>Postgres"]
-    D --> E["Google Ads 조회<br/>HTTP Request"] --> F["응답 검증<br/>Code"] --> G["raw 적재<br/>Postgres"]
+    A[수동 실행] --> B["실행 파라미터<br/>Set"] --> C["기준일 계산<br/>Set + Expression"]
+    T["WF0에서 호출<br/>Execute Workflow Trigger"] --> C
+    C --> D["실행 기록 시작<br/>Postgres"]
+    D --> E["Google Ads 조회<br/>HTTP Request + Retry"] --> F["응답 검증<br/>Code"] --> G["raw 적재<br/>Postgres"]
     G --> H["core 표준화<br/>Postgres: 함수 호출"] --> I["실행 기록 완료<br/>Postgres"] --> J["mart 확인<br/>Postgres"]
-    I --> K["이상 감지·알림 호출<br/>Execute Workflow → WF2"]
 ```
 
 | 노드 | 하는 일 | 출력 |
 |---|---|---|
 | 실행 파라미터 | 재처리할 날짜(`run_date_override`), 재수집 일수(7) | 1 item |
-| 기준일 계산 | `run_date`(비면 KST 어제), `window_start = run_date - 6` | 1 item |
-| 실행 기록 시작 | `ops.pipeline_runs`에 running 행 추가, `run_id` 받기 | 1 item |
+| WF0에서 호출 | WF0이 넘기는 `run_date`, `window_days`를 받는다 (Phase 5) | 1 item |
+| 기준일 계산 | `run_date`(WF0 → 수동 override → KST 어제 순), `window_start = run_date - (window_days - 1)` | 1 item |
+| 실행 기록 시작 | `ops.pipeline_runs`에 running 행 추가(`n8n_execution_id` 포함), `run_id` 받기 | 1 item |
 | Google Ads 조회 | `GET http://mock_api:8000/api/google-ads/campaigns?date_from&date_to` | 응답 본문 1 item |
 | 응답 검증 | 구조·타입·날짜 구간 확인. 실패 시 throw | `{run_id, request_params, payload, rows_fetched}` |
 | raw 적재 | 응답 원본을 `raw.raw_google_ads`에 jsonb로 저장 | `{raw_id, run_id}` |
 | core 표준화 | `SELECT * FROM core.load_google_ads(run_id)` | `{rows_in_payload, facts_upserted, campaigns_upserted}` |
 | 실행 기록 완료 | `status = success`, 행 수 기록 | 1 item |
 | mart 확인 | 기준일 캠페인 KPI 조회 (눈으로 확인용) | 캠페인 수만큼 item |
-| 이상 감지·알림 호출 | WF2를 `run_date`와 함께 실행하고 끝날 때까지 기다림 (Phase 4) | WF2 마지막 노드 출력 |
 
-**현재 한계 (Phase 5에서 보완)**: 중간에 실패하면 `pipeline_runs`가 `running`으로 남는다. 재시도·페이지네이션·Schedule Trigger·Error Workflow는 아직 없다.
+Phase 4까지는 WF1 끝에서 WF2를 직접 불렀다. Phase 5부터는 소스가 셋이라 **WF0(오케스트레이터)**이 수집 3개를 차례로 부르고 마지막에 WF2를 부른다(§2-3). 실패하면 Error Workflow(WF9)가 `running`으로 남은 실행 기록을 `failed`로 바꾼다(§2-6).
 
 ## 2-1. WF2 이상 감지·알림 구조 (Phase 4)
 
@@ -110,7 +111,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     A[수동 실행] --> B["실행 파라미터"] --> C["기준일 계산"]
-    T["WF1에서 호출<br/>Execute Workflow Trigger"] --> C
+    T["WF0에서 호출<br/>Execute Workflow Trigger"] --> C
     C --> D["이상 감지<br/>Postgres: detect_anomalies"] --> E["미발송 알림 조회<br/>Postgres: 뷰"]
     E --> F["Slack 메시지 생성<br/>Code: Block Kit"] --> G["Slack 전송<br/>HTTP POST"]
     G -- 성공 출력 --> H["발송 기록<br/>Postgres"]
@@ -119,8 +120,8 @@ flowchart LR
 
 | 노드 | 하는 일 |
 |---|---|
-| 수동 실행 / WF1에서 호출 | 트리거가 두 개다. 손으로 특정 날짜를 재처리할 때와 WF1이 적재 후 호출할 때 |
-| 기준일 계산 | `$json.run_date`(WF1이 넘김) → `run_date_override`(수동) → KST 어제 순서로 하나를 고른다 |
+| 수동 실행 / WF0에서 호출 | 트리거가 두 개다. 손으로 특정 날짜를 재처리할 때와 WF0이 수집을 마치고 호출할 때 |
+| 기준일 계산 | `$json.run_date`(WF0이 넘김) → `run_date_override`(수동) → KST 어제 순서로 하나를 고른다 |
 | 이상 감지 | `SELECT * FROM mart.detect_anomalies($1)`. 판정은 전부 SQL |
 | 미발송 알림 조회 | `ops.v_pending_slack_alerts`에서 그날의 미발송 알림. 캠페인 1개 = 1 item |
 | Slack 메시지 생성 | 숫자·문장은 SQL이 만든 값을 쓰고, 여기서는 Block Kit 배치만 한다. 대상이 없으면 빈 배열을 반환한다 → **다음 노드가 실행되지 않는다** (IF 노드 없이 분기) |
@@ -140,10 +141,10 @@ flowchart LR
 
 Airflow로 치면 `TriggerDagRunOperator(wait_for_completion=True)`에 가깝다.
 
-- 호출하는 쪽(WF1): **Execute Workflow** 노드. `Workflow Inputs`에 `run_date`를 매핑하고 `Wait For Sub-Workflow Completion`을 켰다. WF2가 실패하면 WF1 실행도 실패로 표시된다. 적재는 이미 커밋됐으므로 데이터는 남는다.
+- 호출하는 쪽(Phase 4는 WF1, Phase 5부터 WF0): **Execute Workflow** 노드. `Workflow Inputs`에 `run_date`를 매핑하고 `Wait For Sub-Workflow Completion`을 켰다. 하위 워크플로우가 실패하면 호출한 쪽도 실패로 표시된다(WF0은 `On Error = Continue`로 막는다, §2-3). 적재는 이미 커밋됐으므로 데이터는 남는다.
 - 호출받는 쪽(WF2): **Execute Workflow Trigger**(UI 이름: *When Executed by Another Workflow*). `Input data mode = Define using fields below`로 `run_date`(string)를 받는다.
 - **n8n 2.x부터는 하위 워크플로우가 '게시(Publish)'된 상태여야** 호출된다. 초안만 있으면 `Workflow is not active and cannot be executed`. UI에서는 편집기 오른쪽 위 **Publish**, CLI는 `n8n publish:workflow --id=WF2DetectAlert01`. `scripts/n8n_setup.py`는 import한 뒤 자동으로 게시한다(import가 게시 상태를 풀기 때문).
-- 게시하면 그 시점의 버전이 고정된다. **WF2를 UI에서 고친 뒤에는 다시 Publish해야** WF1에서 호출할 때 반영된다. 수동 실행(편집기의 Execute)은 초안을 실행하므로 둘이 다르게 동작할 수 있다.
+- 게시하면 그 시점의 버전이 고정된다. **하위 워크플로우를 UI에서 고친 뒤에는 다시 Publish해야** 호출할 때 반영된다. 수동 실행(편집기의 Execute)은 초안을 실행하므로 둘이 다르게 동작할 수 있다.
 
 ## 2-2. Slack Incoming Webhook
 
@@ -201,14 +202,104 @@ n8n 3.x는 기본으로 노드에서 `$env`를 읽지 못하게 막는다. 그�
 3. `.env`의 `SLACK_WEBHOOK_URL`을 그 URL로 바꾸고 `docker compose up -d`(n8n 재생성).
 4. 무료 플랜에서도 쓸 수 있고 호출 비용은 없다. 다만 **실제 외부로 데이터가 나가므로** 캠페인 이름·성과 수치가 Slack에 저장된다는 점을 확인하고 진행한다.
 
+## 2-3. WF0 일일 파이프라인 (오케스트레이터, Phase 5)
+
+파일: [n8n/workflows/wf0_daily_pipeline.json](../n8n/workflows/wf0_daily_pipeline.json)
+
+```mermaid
+flowchart LR
+    S["매일 09:00<br/>Schedule Trigger"] --> P["실행 파라미터"]
+    M[수동 실행] --> P
+    P --> C["기준일 계산"] --> G["Google 수집<br/>→ WF1 Google"] --> Me["Meta 수집<br/>→ WF1 Meta"] --> St["자사몰 수집<br/>→ WF1 자사몰"]
+    St --> A["이상 감지·알림<br/>→ WF2"] --> R["실행 결과<br/>Postgres: 소스별 마지막 실행"]
+```
+
+Airflow로 치면 DAG 하나에 `TriggerDagRunOperator` 4개를 직렬로 둔 모양이다.
+
+| 설정 | 값 | 이유 |
+|---|---|---|
+| 호출 노드 `Mode` | Run once with all items | 하위 워크플로우를 한 번만 실행 |
+| 호출 노드 `Execute Once` (Settings 탭) | 켬 | **앞 노드가 item 7개를 내면 7번 호출된다.** WF1 Google의 마지막 노드(mart 확인)가 캠페인 7개를 내서 Meta 수집이 7번 실행된 적이 있다(troubleshooting 17). 첫 item만 쓰게 고정한다 |
+| 호출 노드 `On Error` | Continue (regular output) | 한 소스가 실패해도 다음 소스와 이상 감지는 계속한다. 실패 자체는 하위 워크플로우의 Error Workflow가 기록·알림한다 |
+| 호출 노드 `Always Output Data` | 켬 | WF2는 보낼 알림이 없으면 item 0개로 끝난다. 그러면 다음 노드(실행 결과)가 실행되지 않으므로 빈 item이라도 내보내게 한다 |
+| 호출 노드 입력 | `run_date`, `window_days`는 `$('기준일 계산')`에서 읽기 | 앞 호출 노드의 출력(하위 워크플로우 결과)이 아니라 기준일을 넘겨야 한다 |
+| 워크플로우 `Timezone` | Asia/Seoul | Schedule의 09:00과 `$today`가 KST 기준이 된다 |
+
+**순서를 직렬로 둔 이유**: n8n의 Execute Workflow는 기본적으로 끝날 때까지 기다린다. 소스 3개를 병렬로 돌리려면 `Wait For Sub-Workflow Completion`을 끄거나 큐 모드가 필요한데, 그러면 "세 소스 적재가 끝난 뒤 이상 감지"라는 순서를 따로 보장해야 한다. 하루 한 번, 각 수십 초짜리 작업이라 직렬이 단순하다.
+
+### Schedule Trigger
+
+- 노드: **Schedule Trigger** → `Trigger Rules` → **Custom (Cron)** → `0 9 * * *`. (Interval 방식 `Days / 1 / Hour 9`도 같다.)
+- **게시(Publish)된 워크플로우만 스케줄로 실행된다.** 편집기에서 저장만 해서는 돌지 않는다. `scripts/n8n_setup.py`가 WF0을 게시하므로 **설정 이후 n8n 컨테이너가 켜져 있으면 매일 09:00(KST)에 실제로 실행된다.** 끄려면 UI에서 WF0의 Unpublish(또는 컨테이너 중지).
+- 매일 09:00이 지난 시점에 컨테이너가 꺼져 있었다면 그날 실행은 건너뛴다(Airflow의 catchup 같은 기능 없음). 빠진 날은 수동 실행에 `run_date_override`를 넣어 재처리한다. 최근 7일 재수집이라 하루 이틀 빠져도 다음 실행에서 채워진다.
+
+## 2-4. WF1 Meta·자사몰: 페이지네이션
+
+파일: [wf1_ingest_meta_ads.json](../n8n/workflows/wf1_ingest_meta_ads.json), [wf1_ingest_store_orders.json](../n8n/workflows/wf1_ingest_store_orders.json). 노드 구성은 WF1 Google과 같고(mart 확인 제외), 조회·검증 노드가 다르다.
+
+HTTP Request 노드 → **Options → Add option → Pagination**.
+
+| 항목 | Meta (커서) | 자사몰 (오프셋) |
+|---|---|---|
+| Pagination Mode | `Response Contains Next URL` | `Update a Parameter in Each Request` |
+| Next URL / Parameter | `{{ $response.body.paging.next }}` | Query `page` = `{{ $pageCount + 1 }}` |
+| Pagination Complete When | `Other` | `Other` |
+| Complete Expression | `{{ $response.statusCode < 300 && !$response.body.paging?.next }}` | `{{ $response.statusCode < 300 && $response.body.pagination.page >= $response.body.pagination.total_pages }}` |
+| Limit Pages Fetched | 50 | 100 |
+| Interval Between Requests | 200ms | 100ms |
+
+- `$pageCount`는 지금까지 받은 페이지 수(0부터)다. 첫 요청은 파라미터 없이 나가고, 두 번째 요청부터 `page=2, 3, ...`가 붙는다. 첫 요청도 `page=1`이 되도록 `$pageCount + 1`로 썼다.
+- 출력은 **페이지마다 item 1개**다. 그래서 응답 검증 노드가 모든 페이지를 모아 검증하고(빠진 페이지, 중복 행, `total_count` 일치), raw 적재는 페이지마다 1행씩 넣고, core 표준화는 `Execute Once`로 한 번만 호출한다.
+- **Complete Expression에 `statusCode < 300 &&`를 꼭 넣는다.** n8n 페이지네이션은 "계속 받을 때"에만 2xx가 아닌 응답을 오류로 처리한다. 429 응답 본문에는 `paging.next`가 없으므로 `!$response.body.paging?.next`만 쓰면 "마지막 페이지"로 판단해 **오류 본문을 정상 페이지로 출력**하고 재시도도 하지 않는다(troubleshooting 18). 이 조건이 있으면 오류 응답은 "아직 안 끝남" → 상태 코드 검사 → 노드 오류 → Retry로 이어진다. 응답 검증 노드도 `{error: ...}` 페이지가 있으면 중단한다(이중 방어).
+- 커서 vs 오프셋: 커서는 "어디까지 읽었는가"를 서버가 기억하는 방식이라 조회 중에 데이터가 바뀌어도 행이 빠지거나 겹치지 않는다. 오프셋은 단순하지만 중간에 주문이 들어오면 경계에서 한 행이 두 번 나올 수 있다 → 적재 함수가 `order_id`로 한 번 더 정리한다.
+
+### Bearer Token Credential (Meta)
+
+- **Credentials → Create Credential → Bearer Auth** → Token: `.env`의 `MOCK_META_ACCESS_TOKEN` → 이름 `Mock Meta Token`.
+- HTTP 노드: `Authentication = Generic Credential Type`, `Generic Auth Type = Bearer Auth`. 요청마다 `Authorization: Bearer <토큰>` 헤더가 붙는다. 페이지네이션의 다음 페이지 요청에도 자동으로 붙는다.
+- Header Auth(Google·자사몰의 `X-API-Key`)와 차이는 헤더 이름과 `Bearer ` 접두사뿐이다. 실제 Meta는 OAuth로 받은 액세스 토큰(만료 있음)을 쓰므로 Phase 8에서 다룬다.
+
+## 2-5. 재시도 (Retry On Fail)
+
+HTTP 노드 → **Settings** 탭.
+
+| 항목 | 값 |
+|---|---|
+| Retry On Fail | 켬 |
+| Max. Tries | 3 (최초 1번 + 재시도 2번) |
+| Wait Between Tries (ms) | 3000 (n8n 최대값 5000) |
+
+- 노드 전체를 다시 실행한다. 페이지네이션 노드라면 **1페이지부터 다시 받는다.** 그래서 raw 적재는 HTTP 노드가 끝난 뒤에만 실행되고, 재시도 중에 받은 페이지가 중복 저장되지 않는다.
+- `Retry-After` 헤더를 읽지 않고 고정 간격으로 기다린다. Mock은 `retry_after: 1`이라 3초면 충분하다. 실제 API의 한도 초과가 길다면 Code 노드로 헤더를 읽어 기다리거나, 다음 날 재수집에 맡긴다.
+- 4xx도 똑같이 재시도한다(n8n은 구분하지 않는다). [api_specification.md §3](api_specification.md) 참고.
+- 확인 방법: `POST /mock/faults {"target":"meta_ads","status":429,"count":2,"retry_after":1}` 후 WF0 실행 → 실행 기록의 Meta Ads 조회 노드에 시도 횟수가 남고 결과는 성공. `count`를 3 이상으로 하면 실패 → §2-6.
+
+## 2-6. Error Workflow (WF9 실패 알림)
+
+파일: [n8n/workflows/wf9_error_alert.json](../n8n/workflows/wf9_error_alert.json)
+
+```mermaid
+flowchart LR
+    E["실패 감지<br/>Error Trigger"] --> O["오류 정리<br/>Code"] --> U["실행 기록 실패 처리<br/>Postgres UPDATE"] --> M["실패 메시지 생성<br/>Code"] --> S["Slack 실패 알림<br/>HTTP POST"]
+```
+
+- Airflow의 `on_failure_callback`에 해당한다. 각 워크플로우의 **Settings → Error Workflow**에서 WF9를 지정하면, 그 워크플로우가 실패할 때 n8n이 WF9를 실행한다. WF0·WF1 3개·WF2 모두 지정했다.
+- **Error Trigger**의 출력에는 `execution.id`, `execution.lastNodeExecuted`, `execution.error`(message, description, httpCode), `workflow.name`이 들어 있다.
+- 실행 기록 실패 처리: `UPDATE ops.pipeline_runs SET status='failed', error_message=... WHERE n8n_execution_id = $1 AND status = 'running'`. 실행 기록 시작 노드가 `$execution.id`를 저장해 두었기 때문에 어느 행인지 찾을 수 있다. 실행 기록이 없는 워크플로우(WF2)가 실패하면 0행이 바뀌므로 `Always Output Data`를 켜서 알림은 계속 보낸다.
+- 오류 정리: n8n의 기본 메시지(`The service was not able to process your request`)만으로는 원인을 알 수 없어서 `HTTP 500 {message} - {description}`처럼 상태 코드와 API 응답 메시지를 합친다.
+- **Error Workflow도 게시돼 있어야 실행된다.** 수동 실행(편집기의 Execute)에서 난 실패에는 실행되지 않는다. 스케줄·하위 워크플로우·CLI 실행의 실패에는 실행된다.
+- Error Workflow는 실패한 실행이 끝난 뒤 **따로(비동기로)** 실행된다. 그래서 E2E 테스트는 WF0 실행 후 `failed` 행이 생길 때까지 잠깐 기다린다.
+
 ## 3. 워크플로우 등록 방법
 
 ### 방법 A: 스크립트로 import (빠름)
 ```powershell
-.\.venv\Scripts\python.exe scripts\n8n_setup.py   # Credential 2개 + n8n/workflows/*.json
-# 하위 워크플로우(WF2)는 import 후 자동으로 Publish
+.\.venv\Scripts\python.exe scripts\n8n_setup.py   # Credential 3개 + n8n/workflows/*.json
+# 트리거가 Execute Workflow·Error·Schedule인 워크플로우는 import 후 자동으로 Publish
 ```
 - Credential 비밀값은 `.env`에서 읽어 임시 파일로 import한 뒤 즉시 삭제한다.
+- **게시 순서**: 다른 워크플로우를 호출하는 워크플로우(WF0)는 호출 대상이 먼저 게시돼 있어야 게시할 수 있다(`references workflow ... which is not published`). 그래서 스크립트는 전부 import한 뒤 호출 대상(WF1·WF2·WF9) → WF0 순서로 게시한다. import하면 게시가 풀리므로 import를 먼저 모두 끝내야 한다.
+- **WF0을 게시하면 매일 09:00(KST)에 자동 실행된다**(§2-3).
 - 같은 ID로 덮어쓰므로 여러 번 실행해도 된다. **단, UI에서 수정한 워크플로우도 JSON 내용으로 덮어쓴다.** UI에서 고친 내용은 먼저 export해 JSON 파일에 반영한다(아래 §5).
 
 ### 방법 B: UI에서 JSON import
@@ -223,6 +314,7 @@ n8n 3.x는 기본으로 노드에서 `$env`를 읽지 못하게 막는다. 그�
 ### 4-1. Credential 만들기
 1. 왼쪽 메뉴 **Credentials**(또는 Overview → Credentials 탭) → **Create Credential**.
 2. **Header Auth** 검색 → Name: `X-API-Key`, Value: `.env`의 `MOCK_API_KEY` → 이름을 `Mock API Key`로 저장.
+   (Phase 5) **Bearer Auth** → Token: `.env`의 `MOCK_META_ACCESS_TOKEN` → `Mock Meta Token`.
 3. 다시 **Create Credential** → **Postgres** → Host `postgres`, Database `marketing`, User `marketing_etl`, Password `.env`의 `MARKETING_ETL_PASSWORD`, Port `5432`, SSL `Disable` → 저장하면 n8n이 연결 테스트를 한다(초록색 성공 메시지 확인).
 
 ### 4-2. Manual Trigger
@@ -295,4 +387,7 @@ docker compose exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=WF1Inge
 ```
 - `n8n execute`는 실행 중인 서버와 별개로 **새 n8n 프로세스**를 띄운다. 서버가 이미 Task Broker 포트 5679를 쓰고 있으므로 다른 포트를 지정해야 한다(지정하지 않으면 `port 5679 is already in use`).
 - CLI 실행은 입력값을 넘길 수 없다. 그래서 E2E 테스트([tests/test_wf1_e2e.py](../tests/test_wf1_e2e.py))는 `run_date_override`를 고정한 테스트용 사본(`[E2E 테스트용] WF1`)을 import해 실행한다.
-- 트리거가 둘 이상인 워크플로우(WF2)는 CLI가 Manual Trigger가 아닌 트리거에서 시작할 수 있다. WF2 테스트용 사본([tests/test_wf2_e2e.py](../tests/test_wf2_e2e.py))은 Execute Workflow Trigger를 지우고 import한다.
+- 트리거가 둘 이상인 워크플로우는 CLI가 Manual Trigger가 아닌 트리거에서 시작할 수 있다. 그래서 테스트용 사본은 Execute Workflow Trigger와 Schedule Trigger를 지우고 import한다.
+- 공통 처리는 [tests/n8n_cli.py](../tests/n8n_cli.py)에 모았다: `import_copy`(트리거 제거 + `run_date_override` 고정 + 사본 ID로 import), `execute`, `node_output`, `mock`(Mock API 호출).
+- `--rawOutput`의 stdout에는 실행 결과 JSON 앞뒤로 로그가 섞일 수 있다(오류 응답 JSON 조각 포함). `execute`는 줄 맨 앞의 `{`부터 차례로 읽어 `data`·`status` 키가 있는 객체를 고른다(troubleshooting 19).
+- WF0 E2E([tests/test_wf0_e2e.py](../tests/test_wf0_e2e.py))는 `/mock/faults`로 Meta 429×2(재시도로 회복), 자사몰 500×10(3번 시도 후 실패)을 넣고 실행해 재시도·실패 기록·실패 알림·나머지 진행을 확인한다.

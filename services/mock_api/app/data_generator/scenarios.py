@@ -86,3 +86,16 @@ GOOGLE_SCENARIOS: tuple[Scenario, ...] = (
         campaign_ids=("21000000006",), spend=0.0,
     ),
 )
+
+S6_META_PIXEL_DROP = Scenario(
+    id="S6_meta_pixel_drop",
+    title="Meta 어드밴티지 쇼핑 전환 급감 (픽셀 이벤트 누락 가정)",
+    description=("사이트 배포 후 구매 픽셀이 일부 페이지에서 빠져 매체가 집계하는 전환이 30%만 잡힌다. "
+                 "자사몰 실제 주문은 그대로라는 점이 단서다 (매체 기여 매출과 실매출을 따로 보는 이유)."),
+    start=date(2026, 11, 5), end=date(2026, 11, 5),
+    campaign_ids=("120200000000003",), cvr=0.3,
+    expected_anomalies=("cvr", "roas", "cpa"),
+)
+
+# 프로모션(S1)은 회사 전체 행사라 Meta 캠페인에도 똑같이 적용된다
+META_SCENARIOS: tuple[Scenario, ...] = (GOOGLE_SCENARIOS[0], S6_META_PIXEL_DROP)

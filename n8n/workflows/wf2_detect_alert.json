@@ -53,14 +53,14 @@
         }
       },
       "id": "4c5899fb-31e1-5f78-8504-74736f944d62",
-      "name": "WF1에서 호출",
+      "name": "WF0에서 호출",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.3,
       "position": [
         220,
         220
       ],
-      "notes": "WF1이 적재를 마치면 run_date를 넘겨 호출",
+      "notes": "WF0이 수집을 마치면 run_date를 넘겨 호출",
       "notesInFlow": true
     },
     {
@@ -295,17 +295,6 @@
         ]
       ]
     },
-    "WF1에서 호출": {
-      "main": [
-        [
-          {
-            "node": "기준일 계산",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Slack 전송": {
       "main": [
         [
@@ -323,11 +312,23 @@
           }
         ]
       ]
+    },
+    "WF0에서 호출": {
+      "main": [
+        [
+          {
+            "node": "기준일 계산",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
     "executionOrder": "v1",
-    "timezone": "Asia/Seoul"
+    "timezone": "Asia/Seoul",
+    "errorWorkflow": "WF9ErrorAlert001"
   },
   "pinData": {},
   "active": false,
