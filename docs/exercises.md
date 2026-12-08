@@ -249,3 +249,140 @@ http://localhost:5678 에 다시 접속해 과제 2-2에서 만든 계정으로 
 3. 장점: 갱신 단계가 없어 항상 core와 일치하고, 재실행 멱등성을 따로 신경 쓸 필요가 없다. 단점: 조회할 때마다 계산하므로 데이터가 커지면 느려지고, "어제 리포트에 나간 값"을 따로 보존하지 않는다. 규모가 커지면 테이블이나 MATERIALIZED VIEW + 갱신 단계로 바꾼다.
 4. `"8000:8000"`은 모든 네트워크 인터페이스(0.0.0.0)에 포트를 연다. 카페 와이파이 같은 같은 네트워크의 다른 기기에서 내 Mock API·DB·n8n에 접근할 수 있게 된다. 실제로 이 PC의 다른 컨테이너 일부(`0.0.0.0:3306`, `0.0.0.0:9000`)가 그렇게 열려 있다.
 </details>
+
+---
+
+## Phase 3. n8n 수집·적재 워크플로우
+
+> 준비: 과제 2-2의 n8n 소유자 계정 생성, `docker compose up -d --wait`, `.\.venv\Scripts\python.exe scripts\n8n_setup.py`
+> 참고 문서: [n8n_guide.md](n8n_guide.md)
+
+### 과제 3-1. WF1 실행하고 items 따라가기
+**목표**: 노드 사이에서 데이터(items)가 어떻게 흐르는지 눈으로 확인한다.
+
+**진행 방법**
+1. http://localhost:5678 → **Workflows** → `WF1 수집·적재 (Google Ads)` 열기.
+2. 아래 **Execute workflow** 클릭. 모든 노드에 초록 체크가 뜨면 성공.
+3. 노드를 하나씩 더블클릭해 왼쪽 **INPUT**, 오른쪽 **OUTPUT**을 본다. 출력 형식을 **Table / JSON / Schema**로 바꿔 본다.
+4. 각 노드의 item 개수(노드 사이 선 위의 `1 item`, `7 items`)를 기록한다.
+5. 왼쪽 메뉴 **Executions**에서 방금 실행 기록을 열어 본다.
+
+**확인할 점**: `Google Ads 조회`의 출력은 item이 몇 개이고, `mart 확인`은 왜 7개인가?
+
+<details>
+<summary>정답·해설</summary>
+
+- `Google Ads 조회`는 **1 item**이다. HTTP 응답 본문(JSON 객체) 전체가 item 하나가 되고, 49개 행은 그 안의 `results` 배열에 들어 있다.
+- `mart 확인`이 **7 items**인 이유: Postgres 노드는 SQL 결과 1행을 item 1개로 만든다. 기준일 하루치 캠페인이 7개이기 때문이다.
+- 만약 `mart 확인` 뒤에 HTTP 노드를 붙이면 그 노드는 7번 실행된다. "item마다 한 번씩 실행"이 n8n의 기본 동작이다.
+</details>
+
+### 과제 3-2. 같은 날짜 재처리로 멱등성 확인
+**목표**: 같은 날짜를 다시 실행해도 데이터가 중복되지 않는지 직접 확인한다.
+
+**진행 방법**
+1. `실행 파라미터` 노드를 열고 `run_date_override`에 `2026-11-10` 입력 → 워크플로우 실행 → 한 번 더 실행.
+2. DB에서 확인한다.
+   ```powershell
+   docker compose exec postgres psql -U marketing_etl -d marketing
+   ```
+   ```sql
+   -- 실행 기록: 같은 run_date로 success 행이 2개 이상
+   SELECT run_id, status, run_date, window_start, rows_fetched, rows_loaded, started_at
+   FROM ops.pipeline_runs WHERE run_date = '2026-11-10' ORDER BY run_id;
+
+   -- core: 7일 × 7캠페인 = 49행에서 늘지 않는다
+   SELECT count(*), count(DISTINCT (campaign_id, stat_date)), array_agg(DISTINCT last_run_id)
+   FROM core.fact_ad_performance WHERE stat_date BETWEEN '2026-11-04' AND '2026-11-10';
+
+   -- raw: 실행마다 1행씩 쌓인다
+   SELECT raw_id, run_id, fetched_at, jsonb_array_length(payload->'results') AS n_rows
+   FROM raw.raw_google_ads ORDER BY raw_id DESC LIMIT 5;
+   ```
+3. 실습이 끝나면 `run_date_override`를 다시 비워 둔다(비우면 어제 날짜).
+
+<details>
+<summary>정답·해설</summary>
+
+- `pipeline_runs`, `raw`는 실행할 때마다 **행이 늘어난다**(이력). `core.fact_ad_performance`는 **49행 그대로**이고 `last_run_id`만 최신 실행으로 바뀐다.
+- raw는 "언제 무엇을 받았는가"의 기록이고, core는 "지금 기준의 정답"이다. 그래서 중복 처리 방식이 다르다. Airflow + dbt로 치면 raw는 append 적재, core는 `unique_key`가 있는 incremental model(merge)에 해당한다.
+</details>
+
+### 과제 3-3. Expression 실험
+**목표**: Expression 편집기에서 식을 바로 검증하는 방법을 익힌다.
+
+**진행 방법**
+1. `기준일 계산` 노드를 열고 `window_start` 값 칸을 클릭해 Expression 편집기를 연다.
+2. 아래 식을 하나씩 넣어 보고 미리보기 결과를 확인한다(확인 후에는 원래 식으로 되돌린다).
+   - `{{ $today }}`
+   - `{{ $now.toISO() }}`
+   - `{{ $today.minus({ days: 1 }).toISODate() }}`
+   - `{{ $today.weekdayLong }}`
+   - `{{ $json.window_days * 2 }}`
+3. 왼쪽 INPUT 패널의 필드를 Expression 칸으로 **드래그**하면 `{{ $json.필드명 }}`이 자동으로 입력되는 것도 확인한다.
+
+<details>
+<summary>해설</summary>
+
+- `$today`는 KST 0시를 가리키는 Luxon DateTime이다. `$now`는 현재 시각이다.
+- 워크플로우 시간대가 UTC였다면 한국 시간 오전 0~9시에 실행할 때 "어제"가 하루 어긋난다. 그래서 `GENERIC_TIMEZONE=Asia/Seoul`과 워크플로우 설정의 timezone이 중요하다.
+</details>
+
+### 과제 3-4. 실패를 일부러 만들어 보기
+**목표**: 실패가 어떻게 보이는지, 그리고 현재 WF1의 한계를 확인한다.
+
+**진행 방법**
+1. **Credentials** → `Mock API Key`를 열어 Value를 `wrong`으로 바꾸고 저장 → WF1 실행.
+2. 어느 노드에서 어떤 오류로 멈추는지 확인한다(노드를 열면 오류 메시지가 보인다).
+3. DB에서 마지막 실행 기록을 본다.
+   ```sql
+   SELECT run_id, status, finished_at, error_message FROM ops.pipeline_runs ORDER BY run_id DESC LIMIT 3;
+   ```
+4. 복구: Value를 원래 키로 되돌리거나 `scripts\n8n_setup.py`를 다시 실행한다.
+
+<details>
+<summary>정답·해설</summary>
+
+- `Google Ads 조회` 노드가 **401 UNAUTHENTICATED**로 실패하고 이후 노드는 실행되지 않는다.
+- `pipeline_runs`의 마지막 행은 `status = running`, `finished_at = NULL`로 **남아 있다**. 실행은 실패했는데 기록상으로는 "진행 중"이다. 이것이 Phase 5에서 Error Workflow로 `failed` 처리와 실패 알림을 붙여야 하는 이유다.
+- 401은 재시도해도 소용없는 오류다(과제 1-3). Phase 5의 Retry 설정은 429·5xx에만 의미가 있다.
+</details>
+
+### 과제 3-5. UI에서 노드 하나 직접 추가하기
+**목표**: JSON을 import하지 않고 UI에서 노드를 만들어 본다.
+
+**진행 방법**
+1. `mart 확인` 노드 뒤에 **+** → **Postgres** → Execute a SQL query.
+2. Credential `Postgres marketing (ETL)` 선택, Query:
+   ```sql
+   SELECT sum(cost) AS total_cost, sum(conversion_value) / NULLIF(sum(cost), 0) AS roas
+   FROM mart.mart_daily_campaign_kpi WHERE stat_date = $1::date;
+   ```
+3. Options → Query Parameters: `{{ [ $('실행 기록 완료').first().json.run_date ] }}`
+4. 실행해 본다. **이 노드는 몇 번 실행되는가?** 결과 item은 몇 개인가?
+5. 확인이 끝나면 노드를 삭제한다(또는 저장하지 않고 닫는다).
+
+<details>
+<summary>정답·해설</summary>
+
+- 입력이 7 items(`mart 확인`의 출력)이므로 **이 노드도 7번 실행되어 같은 결과가 7개** 나온다.
+- 해결 방법:
+  - 노드 설정(⚙ Settings)에서 **Execute Once**를 켠다.
+  - 또는 이 노드를 `실행 기록 완료` 뒤에 따로 연결한다.
+- ROAS를 `sum(conversion_value) / sum(cost)`로 계산한 점에 주의한다. 캠페인별 roas 컬럼을 `avg()` 하면 광고비 규모를 무시한 잘못된 값이 된다.
+</details>
+
+### 생각해 볼 질문 3-6
+1. 표준화 SQL을 Postgres 노드의 Query 칸에 직접 쓰지 않고 DB 함수로 만든 이유는? 단점은 없을까?
+2. raw에 응답을 **행 단위로 쪼개지 않고** 응답 본문 그대로 저장한 이유는?
+3. WF1을 매일 실행하면 같은 날짜가 7번 수집된다. 낭비가 아닌가?
+4. `응답 검증`에서 실패하면 raw에도 아무것도 들어가지 않는다. 검증 실패한 응답도 raw에 남겨야 할까?
+
+<details>
+<summary>정답·해설</summary>
+
+1. 장점: SQL이 git에서 독립 파일로 관리되어 diff·리뷰가 쉽고, pytest로 직접 테스트할 수 있으며(`tests/test_load_google_ads.py`), 워크플로우는 흐름만 남아 읽기 쉽다. 단점: 로직이 n8n 밖에 있어 UI만 보는 사람은 내용을 모르고, DB 함수 배포(`apply_ddl.sh`)와 워크플로우 배포를 함께 관리해야 한다.
+2. 응답을 받은 그대로 보존해야 표준화 규칙이 바뀌거나 버그가 있을 때 API를 다시 호출하지 않고 재처리할 수 있다. 페이지 단위 저장은 "그 요청에 대한 그 응답"이라는 단위가 분명해 감사(audit)에도 좋다.
+3. 의도된 설계다. 광고 매체의 전환 수치는 며칠에 걸쳐 갱신되므로(어트리뷰션 지연) 최근 7일을 다시 받아 덮어써야 최신 값이 유지된다. 하루 49행 수준이라 비용도 작다. 매체 API에 호출 한도가 빡빡하다면 재수집 구간을 줄이거나 최근 3일만 매일 받고 7일은 주 1회 받는 식으로 조정한다.
+4. 실무에서는 남기는 편이 좋다. "API가 이상한 응답을 줬다"는 증거가 되고, 원인 분석에 쓸 수 있다. Phase 6에서 검증 실패 데이터를 `ops.quarantine_records`에 격리하는 방식으로 다룬다.
+</details>
