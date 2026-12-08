@@ -318,7 +318,7 @@ Mock API와 달리 **외부 세계가 아니라 이 프로젝트의 내부 서�
 ### GET /health
 
 ```json
-{"status": "ok", "llm_enabled": false, "llm_key_configured": false, "llm_model": "claude-opus-5-5"}
+{"status": "ok", "llm_enabled": false, "llm_provider": "openai", "llm_key_configured": false, "llm_model": "gpt-6.2-sol"}
 ```
 Key 값은 돌려주지 않는다.
 
@@ -355,4 +355,6 @@ Key 값은 돌려주지 않는다.
 }
 ```
 
-`fallback_reason`: `disabled`, `no_api_key`, `auth_error`, `permission_denied`, `model_not_found`, `rate_limited`, `bad_request`, `api_error_<상태코드>`, `timeout`, `connection_error`, `refusal`, `max_tokens`, `empty_output`, `invalid_output`
+`fallback_reason`: `disabled`, `no_api_key`, `auth_error`, `permission_denied`, `model_not_found`, `rate_limited`, `insufficient_quota`(OpenAI 크레딧 소진), `bad_request`, `api_error_<상태코드>`, `timeout`, `connection_error`, `refusal`, `max_tokens`, `incomplete_<이유>`, `status_<상태>`, `empty_output`, `invalid_output`
+
+`meta.provider`는 실제로 공급자 API를 호출한 경우에만 `openai` 또는 `anthropic`이다.

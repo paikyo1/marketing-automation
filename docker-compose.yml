@@ -61,10 +61,13 @@ services:
     image: marketing-automation/analytics_api:0.1.0
     restart: unless-stopped
     environment:
-      # LLM은 두 값이 모두 있을 때만 호출한다. 기본(false/빈 값)이면 규칙 기반 템플릿 요약만 쓴다 (과금 없음)
+      # LLM은 LLM_ENABLED=true이고 선택한 공급자의 Key가 있을 때만 호출한다.
+      # 기본(false/빈 값)이면 규칙 기반 템플릿 요약만 쓴다 (과금 없음)
       LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}      # openai | anthropic
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-claude-opus-5-5}
+      LLM_MODEL: ${LLM_MODEL:-}                 # 비우면 공급자 기본 모델 (gpt-6.2-sol / claude-opus-5-5)
       LLM_EFFORT: ${LLM_EFFORT:-medium}
     ports:
       # 호출하면 과금될 수 있는 서비스라 내 PC(127.0.0.1)에서만 열어 둔다

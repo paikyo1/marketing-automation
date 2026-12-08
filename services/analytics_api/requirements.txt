@@ -1,3 +1,4 @@
 fastapi==0.165.2
 uvicorn==0.56.0
 anthropic==2.18.0
+openai==3.66.0
